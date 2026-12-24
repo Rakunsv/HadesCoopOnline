@@ -4,7 +4,7 @@ Free mod to play the first **Hades** (Steam version) online with a friend, each 
 
 [Leer en español](README.es.md)
 
-> Test release for **2 players**: expect bugs. The installer backs up your saves before adding anything. The mod's own menus are in Spanish for now; the button names below are translated.
+> Test release for **2 players**: expect bugs. The installer backs up your saves before adding anything.
 
 ## What it does
 
@@ -14,18 +14,19 @@ Free mod to play the first **Hades** (Steam version) online with a friend, each 
 - If you die, you watch your friend and follow them. You can come back when they choose you in a god's boon, or at the fountain after each boss.
 - Pick your own outline and dash colors.
 - Works with keyboard and mouse or a controller. You also see each other in the House.
+- In English and Spanish. The mod follows the language you use in Hades: Spanish if the game is in Spanish, English for any other.
 
 ## Install
 
 1. Both players download the same `HadesCoopOnline-….exe` from [**Releases**](../../releases/latest).
-2. With Hades closed, open it and click **Instalar** (Install).
-3. In the game's main menu choose **Jugar online** (Play online). One player presses **F8** and invites; the other accepts.
+2. With Hades closed, open it and click **Install**.
+3. In the game's main menu choose **Play online**. One player presses **F8** and invites; the other accepts.
 
 You need to be friends on Steam. To remove the mod, open the program again or find it in Windows' installed apps.
 
 ## Update
 
-In the game: `Select gamemode > Online: actualizar el mod` (update the mod). It asks before installing. Both players need the same version.
+In the game: `Select gamemode > Online: update the mod`. It asks before installing. Both players need the same version.
 
 ## Before you install
 
@@ -50,7 +51,7 @@ You can do it on [**Ko-fi**](https://ko-fi.com/rakunsv), or on [Cafecito](https:
 
 ## Credits
 
-Based on [HadesCoopMod](https://github.com/TheNormalnij/HadesCoopMod), HadesModLoader and HadesMainMenuAPI, by Uladzislau "TheNormalnij" Niakalayevich, under the MIT license. The full licenses are in **Créditos y licencias** (Credits and licenses), in the installer.
+Based on [HadesCoopMod](https://github.com/TheNormalnij/HadesCoopMod), HadesModLoader and HadesMainMenuAPI, by Uladzislau "TheNormalnij" Niakalayevich, under the MIT license. The full licenses are in **Credits and licenses**, in the installer.
 
 This mod's own code is also under the [MIT license](LICENSE).
 

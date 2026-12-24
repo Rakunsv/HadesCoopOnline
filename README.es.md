@@ -14,6 +14,7 @@ Mod gratis para jugar **Hades** (el primero, versión de Steam) con un amigo por
 - Si uno muere, mira al otro y lo sigue. Puede volver cuando el otro lo elige en la bendición de un dios, o en la fuente después de cada jefe.
 - Cada uno elige el color de su contorno y de su dash.
 - Se juega con teclado y mouse o con mando. Los dos se ven también en la casa.
+- En español e inglés: el mod usa el idioma que tengas en Hades.
 
 ## Instalar
 
@@ -25,7 +26,7 @@ Tienen que ser amigos en Steam. El resto está en **Cómo se juega**, en la mism
 
 ## Actualizar
 
-En el juego: `Select gamemode > Online: actualizar el mod`. Pregunta antes de instalar. Los dos necesitan la misma versión.
+En el juego: `Modo de juego > Online: actualizar el mod`. Pregunta antes de instalar. Los dos necesitan la misma versión.
 
 ## Antes de instalar
 
