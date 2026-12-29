@@ -1,0 +1,118 @@
+<!-- Contenido de la ventana. El dibujo del porton y del marco esta en Scene.cs y lo que hace cada boton, en App.cs. -->
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Width="900" Height="560" Background="#1A151E" TextElement.FontFamily="Candara, Segoe UI" TextElement.Foreground="#F2E6CC"
+      UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Grid.Resources>
+    <Style x:Key="Focus">
+      <Setter Property="Control.Template">
+        <Setter.Value>
+          <ControlTemplate><Rectangle Margin="-5" Stroke="#6FF2B4" StrokeThickness="2"/></ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- Una placa de piedra negra con las esquinas cortadas y el borde de oro -->
+    <Style x:Key="Main" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Foreground" Value="#FFD36B"/>
+      <Setter Property="FontSize" Value="22"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+      <Setter Property="MinWidth" Value="250"/>
+      <Setter Property="Height" Value="48"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="14"/><ColumnDefinition/><ColumnDefinition Width="14"/></Grid.ColumnDefinitions>
+              <Path x:Name="Left" Data="M14.5,1.5 L10,1.5 L1.5,10 L1.5,38 L10,46.5 L14.5,46.5" Fill="#0D080F" Stroke="#E2A63A" StrokeThickness="3"/>
+              <Border x:Name="Back" Grid.Column="1" Background="#0D080F" BorderBrush="#E2A63A" BorderThickness="0,3" Padding="22,0">
+                <TextBlock x:Name="Text" Text="{TemplateBinding Content}" Typography.Capitals="SmallCaps" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,3"/>
+              </Border>
+              <Path x:Name="Right" Grid.Column="2" Data="M-0.5,1.5 L4,1.5 L12.5,10 L12.5,38 L4,46.5 L-0.5,46.5" Fill="#0D080F" Stroke="#E2A63A" StrokeThickness="3"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Left" Property="Fill" Value="#8E0D18"/><Setter TargetName="Back" Property="Background" Value="#8E0D18"/><Setter TargetName="Right" Property="Fill" Value="#8E0D18"/>
+                <Setter TargetName="Left" Property="Stroke" Value="#FFDC7E"/><Setter TargetName="Back" Property="BorderBrush" Value="#FFDC7E"/><Setter TargetName="Right" Property="Stroke" Value="#FFDC7E"/>
+                <Setter TargetName="Text" Property="Foreground" Value="#FFF6DC"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Left" Property="Fill" Value="#5C0810"/><Setter TargetName="Back" Property="Background" Value="#5C0810"/><Setter TargetName="Right" Property="Fill" Value="#5C0810"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Link" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Foreground" Value="#D9C9A8"/>
+      <Setter Property="FontSize" Value="17"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="Transparent" BorderBrush="#8A5517" BorderThickness="0,0,0,1" Padding="0,2,0,1">
+              <TextBlock x:Name="Text" Text="{TemplateBinding Content}" Typography.Capitals="SmallCaps"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Text" Property="Foreground" Value="#FFD36B"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="10"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="#8A5517" CornerRadius="5"/></ControlTemplate></Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Grid.Resources>
+
+  <Border x:Name="Art"/>
+
+  <Grid Margin="84,316,84,26">
+    <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+
+    <StackPanel VerticalAlignment="Center" Margin="0,0,0,6">
+      <TextBlock x:Name="Heading" FontFamily="Palatino Linotype" FontSize="34" TextWrapping="Wrap" TextAlignment="Center"
+                 AutomationProperties.AutomationId="Heading" AutomationProperties.LiveSetting="Polite"/>
+      <TextBlock x:Name="Body" Typography.NumeralStyle="Lining" FontSize="17" LineHeight="22" Margin="0,4,0,0" TextWrapping="Wrap" MaxWidth="640" HorizontalAlignment="Center"
+                 AutomationProperties.AutomationId="Body" AutomationProperties.LiveSetting="Polite"/>
+      <StackPanel x:Name="Place" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,4,0,0">
+        <TextBlock x:Name="PlaceText" Typography.NumeralStyle="Lining" FontSize="15" Foreground="#AFA088" MaxWidth="470" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+        <Button x:Name="PlaceChange" Content="Cambiar carpeta" Style="{StaticResource Link}" Margin="16,0,0,0"/>
+      </StackPanel>
+      <Button x:Name="Primary" Style="{StaticResource Main}" HorizontalAlignment="Center" Margin="0,12,0,0" AutomationProperties.AutomationId="Primary"/>
+    </StackPanel>
+
+    <StackPanel x:Name="Links" Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Left"/>
+    <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right">
+      <Button x:Name="Guide" Content="Cómo se juega" Style="{StaticResource Link}" Margin="0,0,24,0"/>
+      <Button x:Name="Credits" Content="Créditos y licencias" Style="{StaticResource Link}"/>
+    </StackPanel>
+  </Grid>
+
+  <!-- Para leer la guia o los creditos: tapa todo hasta que se cierra -->
+  <Border x:Name="Reader" Background="#1A151E" BorderBrush="#E2A63A" BorderThickness="0,4,0,4" Visibility="Collapsed">
+    <Grid>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <TextBlock x:Name="ReaderTitle" FontFamily="Palatino Linotype" FontSize="32" Foreground="#FFD36B" TextAlignment="Center" Margin="48,24,48,10"/>
+      <ScrollViewer x:Name="ReaderScroll" Grid.Row="1" Margin="90,0,80,0" VerticalScrollBarVisibility="Auto" Focusable="True" FocusVisualStyle="{x:Null}">
+        <StackPanel x:Name="ReaderText" MaxWidth="690" HorizontalAlignment="Left" Margin="0,0,20,0"/>
+      </ScrollViewer>
+      <Button x:Name="ReaderClose" Grid.Row="2" Content="Volver" Style="{StaticResource Main}" HorizontalAlignment="Center" Margin="0,14,0,20"/>
+    </Grid>
+  </Border>
+</Grid>

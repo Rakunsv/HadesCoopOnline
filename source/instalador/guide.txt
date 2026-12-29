@@ -1,0 +1,73 @@
+# Start a game
+2 to 4 people can play.
+1. Everyone opens Hades from Steam and chooses Play online in the main menu. To try it out, use an empty profile.
+2. Only one of you presses F8 and picks the friends in the Steam window. They can invite someone else later, also from the online menu.
+3. The others accept the invite, with online mode already open.
+4. Everyone's ping and name appear at the top left. The ping goes from green (good) to red (bad). You can already see each other in the House.
+5. To start the escape, everyone uses the exit: the first ones wait for the rest.
+Whoever invites must be friends with the others on Steam, and everyone needs the same version of the mod. The version is shown at the top right.
+If Play online doesn't appear, you can also find it in Select gamemode > Online: with friends.
+
+# The online menu
+- Hold the boons button: B on the keyboard, or whichever you use on your controller. Everything is there: inviting, leaving, your color and your friends' boons.
+- It works the same with mouse, controller or keyboard, like the game's shop. It doesn't open in the middle of a fight.
+- With a keyboard you also have F6 (open and close it), F8 (invite) and F9 (leave the online game).
+
+# What you share
+- You share the rooms, the enemies and the bosses. Damage from everyone lowers the same health.
+- Each of you has your own doors, rewards, boons, gold and health. What one picks isn't taken from the others.
+- Charon's violet well and the other extras in a room appear for everyone or for no one.
+
+# The enemies
+- The more of you fight, the longer they last. With two players, common enemies have 1.75 times their health and bosses 1.9; with three, 2.5 and 2.8; with four, 3.25 and 3.7. They also hit 10% harder for each friend. If only one of you is left, they go back to normal.
+- Everyone sees the same attacks at almost the same time, and each enemy chases the same player on every screen.
+- There's a small bar with each friend's health under their name.
+- Still separate for each player: effects on enemies (slow, charm), the optional chest's enemies and the Pact of Punishment. If you use the Pact, everyone should set the same thing.
+
+# Your friends' attacks
+- You see them with the effects of their boons: lightning, clouds, whatever stays on the ground and calls to the gods.
+- If they bother you or the game runs slowly, turn them off in the online menu, in “My friends' effects”.
+
+# If someone switches windows
+- The game keeps going: your character stands still where they were and enemies can hit you. Pause before switching windows.
+- If a friend's game stops, you see them standing still with “(paused)” next to their name.
+
+# If someone dies
+- They watch one of the players still alive and follow them from room to room. While dead, they don't get the rewards from the rooms.
+- Anyone still alive can revive them: when a god offers boons, there's an extra option, “Revive…”, instead of a boon. They come back with half their health. If several are dead, it shows the one who has been dead the longest.
+- This only happens with gods, Hermes included. Not with Chaos, the hammer or pomegranates.
+- After beating the boss of each region, the fountain in the next room also revives and heals everyone, without choosing anything.
+- If they come back in a shop, what's for sale appears for them too.
+- If everyone dies, the escape ends for everyone.
+
+# The doors
+- Each of you picks a door and waits for the others: you always leave at the same time. You can change doors while you wait.
+- If someone isn't coming back and you don't want to wait, leave the lobby in the online menu: from there you go on alone.
+- You go to the room of whoever is further ahead. If you're level, to the one of the player who sent the invite.
+- You almost always get the reward from your own door. The exceptions are rooms with a fixed one: bosses and stories.
+- If some pick the shop and others a different room, each group goes its own way and you meet again at the next door.
+- If someone falls behind, their next door takes them to the others' room.
+- The ending, after Hades, is seen by each player separately.
+
+# Your color
+- In the online menu, pick one of the 120 in the palette or adjust the color, saturation and brightness bars: drag them with the mouse, or move them sideways with the stick. It's saved automatically.
+- The “Outline” bar makes it softer or stronger on your screen: yours and your friends'. You can also turn off yours or theirs.
+- “Dash in my color” paints your dash with your color, dark ones and black included, and keeps the shape of each boon. Your friends see it too.
+
+# Your friends' boons
+- They're in the online menu. Also when you open your boons (B): there are buttons to see each player's, with rarity, level and what they do.
+
+# Trading
+- In a shop, talk to Charon, choose who with and put together an offer: a boon, gold or health, from one side or both. If you ask for nothing, it's a gift.
+- The other player doesn't need to be in the shop. They get a notice; if they want, they open the offer and accept or decline it there. If they're fighting, it appears when they finish.
+- Each player makes one trade per shop: two or three players can make one, and four can make two.
+- If the one receiving already has that boon, theirs goes up one level.
+- Boons from gods can be traded, with their rarity and level. Not the hammer, Chaos or keepsakes.
+- You can't end up with two in the same slot, for example two attack boons: for that, trade attack for attack.
+
+# Update, repair or remove
+- In the game: Select gamemode > Online: update the mod. Everyone needs to update.
+- To repair or remove the mod, open this program again or find it in Windows Settings > Apps. Your saves aren't touched, and there's a backup in Documents, in “Hades - save backup”.
+
+# If something goes wrong
+This is a test version and may have bugs. Send the hco.log file, which is in the Hades folder, in Content\Mods\HcoOnline. It doesn't store names or anything about your account.

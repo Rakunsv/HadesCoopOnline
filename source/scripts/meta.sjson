@@ -1,0 +1,7 @@
+{
+	Name = "Hades coop online"
+	Library = "HcoNet.dll"
+	Priority = 10
+	Version = "0.1.0"
+	Author = "Prueba"
+}

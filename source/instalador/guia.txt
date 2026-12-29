@@ -1,0 +1,73 @@
+# Empezar una partida
+Pueden jugar de 2 a 4 personas.
+1. Todos abren Hades desde Steam y eligen Jugar online en el menú principal. Para probar conviene un perfil vacío.
+2. Uno solo aprieta F8 y elige a sus amigos en el cuadro de Steam. Puede invitar a otro más tarde, también desde el menú online.
+3. Los demás aceptan la invitación, ya con el modo online abierto.
+4. Arriba a la izquierda aparecen el ping y el nombre de cada uno. El ping va del verde (bien) al rojo (mal). En la casa ya se ven todos.
+5. Para empezar la fuga, todos usan la salida: los primeros esperan a los que faltan.
+Quien invita tiene que ser amigo de los demás en Steam, y todos necesitan la misma versión del mod. La versión se ve arriba a la derecha.
+Si no aparece Jugar online, está también en Select gamemode > Online: con amigos.
+
+# El menú online
+- Mantén apretado el botón de las bendiciones: B en el teclado, o el que uses en el mando. Desde ahí se hace todo: invitar, salir, tu color y ver las bendiciones de tus amigos.
+- Se maneja igual con mouse, mando o teclado, como la tienda del juego. No se abre en plena pelea.
+- Con teclado también están F6 (abrirlo y cerrarlo), F8 (invitar) y F9 (salir de la partida online).
+
+# Qué se comparte
+- Se comparten las salas, los enemigos y los jefes. El daño de todos les baja la misma vida.
+- Cada uno tiene sus puertas, sus recompensas, sus bendiciones, su dinero y su vida. Lo que elige uno no se lo quita a los demás.
+- La fuente violeta de Caronte y los otros extras de una sala aparecen para todos o para nadie.
+
+# Los enemigos
+- Cuantos más pelean, más aguantan. Entre dos, los comunes tienen 1,75 veces su vida y los jefes 1,9; entre tres, 2,5 y 2,8; entre cuatro, 3,25 y 3,7. También pegan un 10 % más por cada amigo. Si queda uno solo, vuelven a lo normal.
+- Todos ven los mismos ataques casi al mismo tiempo, y cada enemigo persigue al mismo jugador en todas las pantallas.
+- Debajo del nombre de cada amigo hay una barra chica con su vida.
+- Todavía son de cada uno los efectos sobre los enemigos (lentitud, encanto), los enemigos del cofre opcional y el Pacto de Castigo. Si usan el Pacto, pongan todos lo mismo.
+
+# Los ataques de tus amigos
+- Se ven con los efectos de sus bendiciones: los rayos, las nubes, lo que queda en el piso y las llamadas a los dioses.
+- Si te molestan o el juego va lento, apágalos en el menú online, en “Efectos de mis amigos”.
+
+# Si uno cambia de ventana
+- La partida sigue: tu personaje se queda quieto donde estaba y los enemigos te pueden pegar. Antes de cambiar de ventana, pausa.
+- Si el juego de un amigo se detiene, lo ves quieto y con “(en pausa)” al lado del nombre.
+
+# Si uno muere
+- Se queda mirando a uno de los que siguen vivos y va con él de sala en sala. Mientras está muerto no recibe el premio de las salas.
+- Cualquiera de los vivos puede revivirlo: cuando un dios le ofrezca bendiciones, aparece una opción más, “Revivir a…”, en lugar de una mejora. Vuelve con la mitad de la vida. Si hay varios muertos, aparece el que lleva más tiempo.
+- Solo pasa con dioses, también Hermes. No con Caos, el martillo ni las granadas.
+- Después de vencer al jefe de cada zona, la fuente de la sala siguiente también revive y cura a todos, sin elegir nada.
+- Si revive en una tienda, le aparece también lo que está a la venta.
+- Si mueren todos, termina la fuga de todos.
+
+# Las puertas
+- Cada uno elige su puerta y espera a los demás: siempre salen todos a la vez. Puedes cambiar de puerta mientras esperas.
+- Si alguien no va a volver y no quieres esperarlo, sal de la sala en el menú online: desde ahí sigues solo.
+- Van a la sala de quien esté más adelante. Si van iguales, a la del que invitó.
+- Casi siempre cada uno recibe el premio de su puerta. La excepción son las salas que ya traen uno fijo: jefes e historias.
+- Si unos eligen la tienda y otros una sala distinta, cada grupo va a lo suyo y se juntan en la puerta siguiente.
+- Si uno se queda atrás, su próxima puerta lo lleva a la sala de los demás.
+- El final, después de Hades, lo ve cada uno por su cuenta.
+
+# Tu color
+- En el menú online elige uno de los 120 de la paleta o ajusta las barras de color, intensidad y brillo: con el mouse se arrastran, con el mando se mueven con la palanca a los costados. Se guarda solo.
+- La barra “Contorno” lo hace más suave o más fuerte en tu pantalla: el tuyo y el de tus amigos. También puedes apagar el tuyo o los de ellos.
+- “Mi dash de este color” pinta tu dash con tu color, también los oscuros y el negro, y conserva la forma de cada bendición. Tus amigos también lo ven así.
+
+# Las bendiciones de tus amigos
+- Están en el menú online. También al abrir tus bendiciones (B): hay botones para ver las de cada uno, con rareza, nivel y lo que hacen.
+
+# El trueque
+- En una tienda, habla con Caronte, elige con quién y arma la oferta: una bendición, oro o vida, de un lado o de los dos. Si no pides nada, es un regalo.
+- La otra persona no necesita estar en la tienda. Le sale un aviso; si quiere, abre la oferta y ahí la acepta o la rechaza. Si está peleando, le aparece al terminar.
+- Cada persona hace un trueque por tienda: entre dos o tres alcanza para uno, y entre cuatro, para dos.
+- Si quien recibe ya tiene esa bendición, la suya sube un nivel.
+- Sirven las bendiciones de dioses, con su rareza y su nivel. No el martillo, ni Caos, ni los recuerdos.
+- No deja quedarse con dos para el mismo lugar, por ejemplo dos de ataque: para eso, cambien ataque por ataque.
+
+# Actualizar, reparar o quitar
+- En el juego: Select gamemode > Online: actualizar el mod. Todos tienen que actualizar.
+- Para reparar o quitar el mod, abre otra vez este programa o búscalo en Configuración de Windows > Aplicaciones. Tus partidas no se tocan, y hay una copia en Documentos, en “Hades - copia de seguridad”.
+
+# Si algo falla
+Es una versión de prueba y puede tener errores. Manda el archivo hco.log, que está en la carpeta de Hades, en Content\Mods\HcoOnline. No guarda nombres ni datos de tu cuenta.
