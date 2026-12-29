@@ -248,6 +248,12 @@ end
 function ApplyEffectFromWeapon(args)
     if Units[args.DestinationId] and args.EffectName == "ArmorBreakStun" then
         Stun(Units[args.DestinationId], args.Duration, "ArmorStunnedUntil")
+        local enemy = ActiveEnemies[args.DestinationId]
+        if enemy then
+            for _, fn in ipairs(EffectApplyHandlers or {}) do
+                fn({ TriggeredByTable = enemy, triggeredById = args.DestinationId, EffectName = args.EffectName, Duration = args.Duration })
+            end
+        end
     elseif Units[args.Id] and args.Id == args.DestinationId and args.WeaponName then -- una embestida
         table.insert(Attacks, { Id = args.Id, Weapon = args.WeaponName, Target = moving[args.Id], Time = _worldTime, Foe = SharedFoe(args.Id) })
     end
@@ -654,6 +660,18 @@ function FoeCharmed(number)
     local foes = Foes()
     local enemy = foes[(number - 1) % math.max(1, #foes) + 1]
     return enemy and enemy.Charmed == true
+end
+function RemoteStunDoesNotEcho(number)
+    local enemy = Foes()[number]
+    local actions = Mod("EnemyActions")
+    local record = { Enemy = enemy, StunApplied = HcoTime() - 10 }
+    local before = ApplyEffectFromWeapon
+    ApplyEffectFromWeapon = function(args)
+        actions.OnStunApplied(record, args.Duration)
+    end
+    actions.Stun(record, 1.5)
+    ApplyEffectFromWeapon = before
+    return not actions.IsStunned(record, HcoTime())
 end
 function FoeStunned(number)
     local foes = Foes()

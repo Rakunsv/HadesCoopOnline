@@ -234,10 +234,14 @@ struct Fights {
         check(Until(2, [&] { return Number(a, "FoeHealth(1)") == hpBefore - 12 && Number(b, "FoeHealth(1)") == hpBefore - 12; }),
               "dano de estado aplicado una vez: " + a.Get("FoeHealth(1)") + " / " + b.Get("FoeHealth(1)"));
 
+        check(b.Is("RemoteStunDoesNotEcho(1)"), "un aturdimiento reproducido por la copia no vuelve como golpe local");
         // Aturdimiento (OnHitStun) sincronizado del invitado al anfitrion.
         b.Do("TriggerStatus(1, 'OnHitStun', 1, 1.5)");
         check(Until(2, [&] { return a.Is("FoeStunned(1)"); }),
               "OnHitStun del invitado aturde en el anfitrion");
+        Wait(3.5);
+        check(!a.Is("FoeStunned(1)") && !b.Is("FoeStunned(1)"),
+              "el aturdimiento remoto termina sin devolverse indefinidamente entre los dos");
 
         // Limpieza de estados se propaga a ambos.
         a.Do("ClearStatus(1, 'Charm')");

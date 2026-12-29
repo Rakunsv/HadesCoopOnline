@@ -18,7 +18,7 @@ local LATE_HOP = 0.4 -- lo mismo, con un salto
 local LATE_DECISION = 0.6 -- cuanto puede quedar la copia terminando lo anterior
 local LONG_WAIT = 20
 local HIT_MEMORY, CUT_NEWS = 0.15, 0.1
-local STUN_TIME, STUN_AGAIN, LONGEST_STUN = 0.6, 0.5, 1.5
+local STUN_TIME = 0.6
 local HIT_FREEDOM = 0.35 -- despues de mi golpe no se corrige la posicion: se ve el empujon
 local FAR, TOO_FAR, FAR_TIME = 350, 900, 0.35
 local LOOSE_WALKING, LOOSE_ATTACKING = 90, 60 -- cuanto puede separarse sin que se la acerque a la fuerza
@@ -101,6 +101,8 @@ function EnemyActions.ResetRecord(record)
     local wait, decision = record.Wait, record.Decision
     record.Wait, record.MoveArgs, record.FreeUntil, record.PushUntil = nil, nil, nil, nil
     StopWalking(record)
+    EnemyActions.WakeUp(record)
+    record.Dazed, record.DazedAt, record.StunUntil, record.CutUntil = nil, nil, nil, nil
     EnemyActions.NewRecord(record)
     record.Decision = decision
     if wait then
@@ -113,34 +115,40 @@ end
 -- Un golpe aturde al enemigo solo en el PC de quien lo da. El otro avisa cuando empieza y cuando termina, y
 -- aqui se lo aturde ese mismo rato. Si se pierde el aviso del final, se le pasa solo.
 function EnemyActions.Stun(record, duration)
-    local now = HcoTime()
-    local dur = duration and math.max(0.1, math.min(5.0, duration)) or STUN_TIME
-    if record.StunApplied and now - record.StunApplied < STUN_AGAIN then
+    local enemy, now = record.Enemy, HcoTime()
+    if not enemy or enemy.IsDead or enemy.IsBoss or enemy.InTransition or not HcoHasUnit(enemy.ObjectId) then
         return
-    elseif shared.Following() then
-        if not record.StunApplied and CanAttack({ Id = record.Enemy.ObjectId }) == false then
-            return -- todavia le dura mi golpe
-        end
-        record.Dazed = false
-    else
-        record.Dazed, record.DazedAt = true, now
     end
-    record.StunApplied = now
-    record.StunUntil = math.max(record.StunUntil or 0, now + dur)
-    ApplyEffectFromWeapon({ Id = CurrentRun.Hero.ObjectId, DestinationId = record.Enemy.ObjectId, AutoEquip = true,
+    local dur = duration and math.min(5.0, duration) or STUN_TIME
+    if dur <= 0 then return end
+    local untilAt = now + dur
+    if record.StunApplied and untilAt <= (record.RemoteStunUntil or 0) + 0.05 then
+        return
+    elseif shared.Following() and not record.StunApplied and CanAttack({ Id = enemy.ObjectId }) == false then
+        return -- todavia le dura mi golpe
+    end
+    record.StunApplied, record.RemoteStunUntil = now, untilAt
+    record.ApplyingRemoteStun = true
+    ApplyEffectFromWeapon({ Id = CurrentRun.Hero.ObjectId, DestinationId = enemy.ObjectId, AutoEquip = true,
         WeaponName = "ArmorBreakAttack", EffectName = "ArmorBreakStun", Duration = dur })
+    record.ApplyingRemoteStun = nil
+    shared.SendSoon()
 end
 
 function EnemyActions.WakeUp(record)
     if record.StunApplied then
-        record.StunApplied, record.StunUntil = nil, nil
-        ClearEffect({ Id = record.Enemy.ObjectId, Name = "ArmorBreakStun" })
+        record.StunApplied, record.RemoteStunUntil = nil, nil
+        local enemy = record.Enemy
+        if enemy and not enemy.IsDead and HcoHasUnit(enemy.ObjectId) then
+            ClearEffect({ Id = enemy.ObjectId, Name = "ArmorBreakStun" })
+        end
+        shared.SendSoon()
     end
 end
 
 function EnemyActions.OnStunApplied(record, duration)
     local enemy = record.Enemy
-    if enemy.IsBoss or enemy.InTransition then
+    if record.ApplyingRemoteStun or enemy.IsBoss or enemy.InTransition then
         return
     end
     local now = HcoTime()
@@ -151,27 +159,31 @@ function EnemyActions.OnStunApplied(record, duration)
     shared.SendSoon()
 end
 
-function EnemyActions.StunMs(record, now)
-    if not EnemyActions.IsStunned(record, now) then
-        return 0
-    end
-    local untilAt = record.StunUntil or (record.DazedAt and record.DazedAt + STUN_TIME) or (now + STUN_TIME)
-    local remain = math.max(0.1, math.min(5.0, untilAt - now))
-    return math.floor(remain * 1000 + 0.5)
+local function StunDeadline(record, now)
+    local localUntil = record.Dazed and (record.StunUntil or (record.DazedAt + STUN_TIME)) or 0
+    local remoteUntil = not shared.Following() and (record.RemoteStunUntil or 0) or 0
+    return math.max(localUntil, remoteUntil, record.CutUntil or 0)
 end
 
--- Muchos ataques tampoco dejan empezar otro mientras duran: eso no es estar aturdido. Solo cuenta si podia
--- atacar justo antes de mi golpe, y a los jefes no se los aturde.
+function EnemyActions.StunMs(record, now)
+    return math.floor(math.max(0, math.min(5.0, StunDeadline(record, now) - now)) * 1000 + 0.5)
+end
+
+-- La copia no devuelve al dueno el mismo aturdimiento que acaba de recibir.
 local function WatchStun(record, now)
     local enemy = record.Enemy
     local before = record.Dazed
+    if record.RemoteStunUntil and now >= record.RemoteStunUntil then
+        record.StunApplied, record.RemoteStunUntil = nil, nil
+        shared.SendSoon()
+    end
     if CanAttack({ Id = enemy.ObjectId }) ~= false then
-        record.Dazed, record.CouldAttackAt = false, now
+        record.Dazed, record.CouldAttackAt, record.StunUntil = false, now, nil
     elseif record.Dazed then
-        record.Dazed = now - math.max(record.DazedAt, record.MyHitAt or 0) < LONGEST_STUN
-    elseif not enemy.IsBoss and not enemy.InTransition and record.MyHitAt and now - record.MyHitAt < HIT_MEMORY
+        record.Dazed = now < (record.StunUntil or record.DazedAt + STUN_TIME)
+    elseif not record.RemoteStunUntil and not enemy.IsBoss and not enemy.InTransition and record.MyHitAt and now - record.MyHitAt < HIT_MEMORY
         and record.CouldAttackAt and record.MyHitAt - record.CouldAttackAt < HIT_MEMORY then
-        record.Dazed, record.DazedAt = true, now
+        record.Dazed, record.DazedAt, record.StunUntil = true, now, now + STUN_TIME
     end
     if (record.Dazed or false) ~= (before or false) then
         record.DazeChangedAt = now
@@ -180,8 +192,9 @@ local function WatchStun(record, now)
 end
 
 function EnemyActions.IsStunned(record, now)
-    return record.Dazed or (record.CutUntil ~= nil and now < record.CutUntil)
+    return StunDeadline(record, now) > now
 end
+
 
 -- Si acaba de pasarsele, hay que avisarlo.
 function EnemyActions.JustWokeUp(record, now)

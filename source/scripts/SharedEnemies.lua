@@ -801,7 +801,7 @@ local function ReceiveHits(now, friend)
             if age < PUSH_NEWS then
                 if HasFlag(flags, HIT_STUNNED) then
                     record.StunnedBy = friend
-                    EnemyActions.Stun(record, sStunMs and sStunMs > 0 and sStunMs / 1000 or nil)
+                    EnemyActions.Stun(record, sStunMs and (sStunMs - age) / 1000 or nil)
                 elseif record.StunnedBy == friend then
                     record.StunnedBy = nil
                     EnemyActions.WakeUp(record)
@@ -1105,7 +1105,7 @@ local function UpdateCopy(record, latest)
         thread(AggroUnit, enemy)
     end
     if latest.Stunned and not enemy.InTransition then
-        EnemyActions.Stun(record, latest.StunMs and latest.StunMs > 0 and latest.StunMs / 1000 or nil)
+        EnemyActions.Stun(record, latest.StunMs and latest.StunMs / 1000 - (HcoTime() - latest.At) or nil)
     else
         EnemyActions.WakeUp(record)
     end
