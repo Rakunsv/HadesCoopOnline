@@ -111,13 +111,14 @@ end
 
 local function UpdateLabel(view, unit, name, color, absent)
     local text, look = name .. (absent and T(" (en pausa)") or ""), Look.ToHex(color)
-    if view.LabelUnit == unit and view.LabelText == text and view.LabelColor == look then
+    local font = GetLanguage and GetLanguage({}) == "ko" and "Default" or Config.TextAbovePlayersParams.Font
+    if view.LabelUnit == unit and view.LabelText == text and view.LabelColor == look and view.LabelFont == font then
         return
     end
     DestroyTextBox({ Id = unit })
     CreateTextBox(MergeTables(Config.TextAbovePlayersParams,
-        { Id = unit, Text = text, Color = Look.ForText(color), OffsetY = NAME_OFFSET_Y }))
-    view.LabelUnit, view.LabelText, view.LabelColor = unit, text, look
+        { Id = unit, Text = text, Font = font, Color = Look.ForText(color), OffsetY = NAME_OFFSET_Y }))
+    view.LabelUnit, view.LabelText, view.LabelColor, view.LabelFont = unit, text, look, font
 end
 
 -- El segundo personaje existe en todas las salas, pero solo se muestra si ese amigo esta ahi.
@@ -131,6 +132,7 @@ end
 
 local function Hide(number, view, unit)
     Friends.SetHere(number, false)
+    Puppet.ClearImpacts(number)
     if view.Hidden ~= unit then
         view.Hidden = unit
         view.LabelUnit = nil
@@ -177,6 +179,8 @@ local function SendMine(now, time, place, hero, from)
 end
 
 -- Un renglon por amigo, arriba a la izquierda. Con el ping adelante, los nombres quedan siempre en el mismo lugar.
+local HUD_X, HUD_TOP, HUD_ROW = 24, 52, 28
+
 local function DrawFriends()
     local rows, inMenu = {}, not IsEmpty(ActiveScreens) -- los menus del juego no se tapan
     local status = driver.Status()
@@ -194,10 +198,10 @@ local function DrawFriends()
     end
     for number = 1, Friends.Last do
         local row = rows[number] or {}
-        local y, ping = 22 + (number - 1) * 25, row.Ping
-        Screen.Text("ping" .. number, ping and string.format("%d ms", ping), { X = 24, Y = y, Size = 19, Color = ping and PingColor(ping) })
-        Screen.Text("estado" .. number, not ping and row.Text, { X = 24, Y = y, Size = 19, Color = row.Color })
-        Screen.Text("conectado" .. number, ping and row.Text, { X = 104, Y = y, Size = 19, Color = row.Color })
+        local y, ping = HUD_TOP + (number - 1) * HUD_ROW, row.Ping
+        Screen.Text("ping" .. number, ping and string.format("%d ms", ping), { X = HUD_X, Y = y, Size = 19, Color = ping and PingColor(ping) })
+        Screen.Text("estado" .. number, not ping and row.Text, { X = HUD_X, Y = y, Size = 19, Color = row.Color })
+        Screen.Text("conectado" .. number, ping and row.Text, { X = HUD_X + 80, Y = y, Size = 19, Color = row.Color })
     end
 end
 
@@ -259,10 +263,19 @@ end
 -- El personaje de ese jugador. friend: nil si es el fantasma, o si ahi no hay nadie. dt es tiempo del juego: 0 en pausa.
 local function MoveFriend(number, friend, time, dt, place)
     local x, y, angle, _, stale, weapon, aspect = HcoSample(number, place)
-    if not friend and not (driver.Label and number == GHOST) then
-        x = nil -- ya mando algo, pero todavia no figura en la lista
+    if SameRoom.IsEnding() or (not friend and not (driver.Label and number == GHOST)) then
+        x = nil -- en el final de la historia cada uno va solo; o todavia no figura en la lista
     end
     local view = ViewOf(number)
+    local epoch = friend and friend.Epoch
+    if view.Epoch ~= epoch then
+        local old = CoopPlayers.GetHero(number)
+        if old and old.ObjectId and HcoHasUnit(old.ObjectId) then
+            Puppet.IsBusy(number, old, time, 0)
+        end
+        Puppet.Reset(number)
+        view.Epoch, view.SampleX, view.SampleY, view.Walking = epoch, nil, nil, false
+    end
     local hero = x and not stale and CreateHere(number, view, friend) or CoopPlayers.GetHero(number)
     if not hero or not hero.ObjectId or not HcoHasUnit(hero.ObjectId) then
         view.LabelUnit, view.Walking, view.SampleX = nil, false, nil
@@ -298,7 +311,8 @@ local function MoveFriend(number, friend, time, dt, place)
     Puppet.SetDashColor(number, dash and color or nil)
     Puppet.Sync(number, hero, weapon, aspect, Look.Has("FriendEffects") and Boons.Of(number) or nil)
 
-    Puppet.Act(number, hero, time)
+    local here = SameRoom.Fight(place)
+    Puppet.Act(number, hero, time, here and peer and peer.Depth == here.Depth and not peer.Leaving and not SameRoom.IsLeaving() and SharedEnemies.PlayRoomObject)
     local dx, dy = x - current.X, y - current.Y
     local distance = math.sqrt(dx * dx + dy * dy)
     local speed = view.SampleX and math.sqrt((x - view.SampleX) ^ 2 + (y - view.SampleY) ^ 2) / dt or 0
@@ -382,6 +396,7 @@ function RemotePlayer.Install(newDriver)
     Puppet.Install()
     MorePlayers.Install()
     Trade.Install()
+    SharedEnemies.RegisterStatusCallbacks()
     local installed = false
     OnPreThingCreation {
         function()
@@ -392,6 +407,7 @@ function RemotePlayer.Install(newDriver)
             Window.Reset()
             Boons.Reset()
             Trade.Reset()
+            SameRoom.Reset()
             Spectator.Reset()
             SharedEnemies.Reset()
             views = {}
@@ -404,7 +420,7 @@ function RemotePlayer.Install(newDriver)
             RemotePlayer.ResetStats()
             Look.Load()
             LocalView.InitHooks()
-            SharedEnemies.Install()
+            SharedEnemies.Install(SameRoom.IsLeaving)
             Spectator.Install()
             ReviveOption.Install()
             TrayButtons.Install()
@@ -435,7 +451,7 @@ function RemotePlayer.Install(newDriver)
                         protectedCall(function()
                             Screen.Clear("")
                             Screen.Text("estado1", T("El modo online se detuvo por un error. Reinicia Hades para volver a conectarte"),
-                                { X = 24, Y = 22, Size = 19, Color = { 255, 120, 100, 255 } })
+                                { X = HUD_X, Y = HUD_TOP, Size = 19, Color = { 255, 120, 100, 255 } })
                         end)
                     end
                 end

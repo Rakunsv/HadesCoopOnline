@@ -73,6 +73,9 @@ class RemoteHero {
     // Lo ultimo que se supo del amigo, este en el mapa que este. nullptr si todavia nada.
     const HeroState *Latest() const { return m_states.empty() ? nullptr : &m_states.back(); }
     double LatestAgeMs(double nowMs) const { return nowMs - m_lastPushMs; }
+    double ActionAgeMs(double nowMs, const HeroAction &action) const {
+        return std::max(0.0, nowMs - m_offsetMs - m_renderDelayMs - action.timeMs);
+    }
 
     // Entrega cada accion una sola vez, cuando el dibujo llega a ese momento.
     bool PopAction(double nowMs, HeroAction &out) {

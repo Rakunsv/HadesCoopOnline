@@ -112,8 +112,9 @@ end
 
 -- Un golpe aturde al enemigo solo en el PC de quien lo da. El otro avisa cuando empieza y cuando termina, y
 -- aqui se lo aturde ese mismo rato. Si se pierde el aviso del final, se le pasa solo.
-function EnemyActions.Stun(record)
+function EnemyActions.Stun(record, duration)
     local now = HcoTime()
+    local dur = duration and math.max(0.1, math.min(5.0, duration)) or STUN_TIME
     if record.StunApplied and now - record.StunApplied < STUN_AGAIN then
         return
     elseif shared.Following() then
@@ -125,15 +126,38 @@ function EnemyActions.Stun(record)
         record.Dazed, record.DazedAt = true, now
     end
     record.StunApplied = now
+    record.StunUntil = math.max(record.StunUntil or 0, now + dur)
     ApplyEffectFromWeapon({ Id = CurrentRun.Hero.ObjectId, DestinationId = record.Enemy.ObjectId, AutoEquip = true,
-        WeaponName = "ArmorBreakAttack", EffectName = "ArmorBreakStun", Duration = STUN_TIME })
+        WeaponName = "ArmorBreakAttack", EffectName = "ArmorBreakStun", Duration = dur })
 end
 
 function EnemyActions.WakeUp(record)
     if record.StunApplied then
-        record.StunApplied = nil
+        record.StunApplied, record.StunUntil = nil, nil
         ClearEffect({ Id = record.Enemy.ObjectId, Name = "ArmorBreakStun" })
     end
+end
+
+function EnemyActions.OnStunApplied(record, duration)
+    local enemy = record.Enemy
+    if enemy.IsBoss or enemy.InTransition then
+        return
+    end
+    local now = HcoTime()
+    local dur = duration and math.max(0.1, math.min(5.0, duration)) or STUN_TIME
+    record.Dazed, record.DazedAt = true, now
+    record.StunUntil = math.max(record.StunUntil or 0, now + dur)
+    record.DazeChangedAt = now
+    shared.SendSoon()
+end
+
+function EnemyActions.StunMs(record, now)
+    if not EnemyActions.IsStunned(record, now) then
+        return 0
+    end
+    local untilAt = record.StunUntil or (record.DazedAt and record.DazedAt + STUN_TIME) or (now + STUN_TIME)
+    local remain = math.max(0.1, math.min(5.0, untilAt - now))
+    return math.floor(remain * 1000 + 0.5)
 end
 
 -- Muchos ataques tampoco dejan empezar otro mientras duran: eso no es estar aturdido. Solo cuenta si podia
@@ -793,6 +817,21 @@ local function HookDecisions()
         local record = RecordOf(unit and ActiveEnemies[unit])
         if not record then
             return nearest(unit)
+        end
+        if record.Enemy.Charmed then
+            local best, bestDist = nil, 100000
+            for _, other in pairs(ActiveEnemies or {}) do
+                if other ~= record.Enemy and not other.IsDead and other.RequiredKill and other.ObjectId then
+                    local d = GetDistance({ Id = unit, DestinationId = other.ObjectId }) or bestDist
+                    if d < bestDist then
+                        best, bestDist = other, d
+                    end
+                end
+            end
+            if best then
+                record.Target = nil
+                return best
+            end
         end
         if shared.Following() and record.Latest and record.Latest.Target > 0 then
             local target = record.Latest.Target

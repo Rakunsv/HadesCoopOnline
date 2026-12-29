@@ -288,13 +288,22 @@ function Spectator.Install()
         end
         return heal(victim, args, ...)
     end
-    -- Si vencen a Hades, todos llegan al final.
+    -- Si vencen a Hades (o los deja pasar en el 10mo escape), todos llegan al final.
     local hadesKill = HadesKillPresentation
     HadesKillPresentation = function(...)
         if watching then
             Revive(CoopPlayers.GetHero(1))
         end
         return hadesKill(...)
+    end
+    if BossIntroHades then
+        local hadesIntro = BossIntroHades
+        BossIntroHades = function(eventSource, args, ...)
+            if watching and eventSource and eventSource.Encounter and eventSource.Encounter.Name == "BossHadesPeaceful" then
+                Revive(CoopPlayers.GetHero(1))
+            end
+            return hadesIntro(eventSource, args, ...)
+        end
     end
 end
 

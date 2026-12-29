@@ -17,9 +17,29 @@ local T = ModRequire "Texts.lua"
 
 local OWNER, FOLLOWER = "Owner", "Follower"
 -- Marcas de cada enemigo y de cada mensaje: Foe y FoeSnapshot en foes.h
-local AGGROED, CHANGING, CLONE, FRESH, STUNNED = 1, 2, 4, 8, 16
+local AGGROED, CHANGING, CLONE, FRESH, STUNNED, INVULNERABLE = 1, 2, 4, 8, 16, 32
 local SPAWNED_ALL, CLEARED, PAUSED = 1, 2, 4
-local HIT_PUSHED, HIT_STUNNED = 1, 2
+local HIT_PUSHED, HIT_STUNNED, HIT_STATUS = 1, 2, 4
+
+local STATUS_EFFECTS = {
+    { Name = "DamageOverTime",              Bit = 1,    Shift = 1,    Damaging = true,  Vuln = true },
+    { Name = "DemeterSlow",                 Bit = 2,    Shift = 16,   Damaging = false, Vuln = true },
+    { Name = "DamageOverDistance",          Bit = 4,    Shift = nil,  Damaging = true,  Vuln = true },
+    { Name = "ReduceDamageOutput",          Bit = 8,    Shift = nil,  Damaging = false, Vuln = true },
+    { Name = "Charm",                       Bit = 16,   Shift = nil,  Damaging = false, Vuln = true },
+    { Name = "DelayedDamage",               Bit = 32,   Shift = 256,  Damaging = true,  Vuln = true },
+    { Name = "CritVulnerability",           Bit = 64,   Shift = nil,  Damaging = false, Vuln = false },
+    { Name = "AthenaBackstabVulnerability", Bit = 128,  Shift = nil,  Damaging = false, Vuln = true },
+    { Name = "ZeusAttackPenalty",           Bit = 256,  Shift = nil,  Damaging = true,  Vuln = true },
+    { Name = "MarkBondTarget",              Bit = 512,  Shift = nil,  Damaging = false, Vuln = false },
+    { Name = "MarkRuptureTarget",           Bit = 1024, Shift = nil,  Damaging = true,  Vuln = true },
+    { Name = "MarkTarget",                  Bit = 2048, Shift = 4096, Damaging = false, Vuln = false },
+}
+local STATUS_BY_NAME = {}
+for _, info in ipairs(STATUS_EFFECTS) do
+    STATUS_BY_NAME[info.Name] = info
+end
+local STUN_EFFECTS = { OnHitStun = true, FreezeStun = true, ArmorBreakStun = true }
 
 -- Dificultad segun cuantos pelean: por cuanto se multiplica la vida de los enemigos, la de los jefes y el dano.
 local DIFFICULTY = {
@@ -49,6 +69,7 @@ local state
 local stopped, errors = false, 0
 local mySeed = 1
 local spawning = false
+local applyingSync = false
 local notice
 
 function SharedEnemies.ResetStats()
@@ -226,8 +247,185 @@ local function GiveNumber(record)
     state.Foes[record.Id] = record
 end
 
+local function PackStatus(effects)
+    local mask, stacks = 0, 0
+    for _, info in ipairs(STATUS_EFFECTS) do
+        local count = effects and effects[info.Name]
+        if count and count > 0 then
+            mask = mask + info.Bit
+            if info.Shift then
+                local clamped = math.max(1, math.min(15, math.floor(count)))
+                stacks = stacks + clamped * info.Shift
+            end
+        end
+    end
+    return mask, stacks
+end
+
+local function UnpackStatus(mask, stacks)
+    local out = {}
+    if not mask or mask == 0 then
+        return out
+    end
+    for _, info in ipairs(STATUS_EFFECTS) do
+        if HasFlag(mask, info.Bit) then
+            local count = 1
+            if info.Shift then
+                count = math.max(1, math.floor((stacks or 0) / info.Shift) % 16)
+            end
+            out[info.Name] = count
+        end
+    end
+    return out
+end
+
+local isLeaving
+local function CanPresentEnemy(enemy)
+    return EnemyHealthDisplayAnchors ~= nil and CurrentDeathAreaRoom == nil and not (isLeaving and isLeaving()) and enemy and not enemy.IsDead
+        and not enemy.InTransition and enemy.ObjectId and HcoHasUnit(enemy.ObjectId)
+end
+
+local function ApplySyncedOne(enemy, name, stacks, wasActive)
+    local present = CanPresentEnemy(enemy)
+    enemy.ActiveEffects = enemy.ActiveEffects or {}
+    enemy.ActiveEffects[name] = stacks
+    local info = STATUS_BY_NAME[name]
+    if info and info.Vuln then
+        enemy.VulnerabilityEffects = enemy.VulnerabilityEffects or {}
+        enemy.VulnerabilityEffects[name] = true
+        local minReq = MetaUpgradeData and MetaUpgradeData.VulnerabilityEffectBonusMetaUpgrade
+            and MetaUpgradeData.VulnerabilityEffectBonusMetaUpgrade.AddOutgoingDamageModifiers
+            and MetaUpgradeData.VulnerabilityEffectBonusMetaUpgrade.AddOutgoingDamageModifiers.MinRequiredVulnerabilityEffects or 2
+        if TableLength(enemy.VulnerabilityEffects) >= minReq and present and AddVulnerabilityIndicator then
+            pcall(AddVulnerabilityIndicator, enemy)
+        end
+    end
+    local triggerArgs = { TriggeredByTable = enemy, triggeredById = enemy.ObjectId, EffectName = name, Stacks = stacks, Reapplied = wasActive }
+    if name == "DamageOverTime" and present and UpdatePoisonEffectStacks then
+        pcall(UpdatePoisonEffectStacks, triggerArgs)
+    elseif name == "DemeterSlow" then
+        enemy.Slowed = true
+        enemy.SpeedMultiplier = math.max(0.4, 1 - 0.04 * stacks)
+        if present and ChillApplyPresentation then
+            pcall(ChillApplyPresentation, enemy, enemy.ObjectId, stacks)
+        end
+    elseif name == "ReduceDamageOutput" and not wasActive and AddOutgoingDamageModifier then
+        pcall(AddOutgoingDamageModifier, enemy, { Name = name, GlobalMultiplier = 0.7, Temporary = true })
+    elseif name == "Charm" and not wasActive then
+        enemy.Charmed = true
+        if CharmApply then
+            pcall(CharmApply, triggerArgs)
+        end
+        if CurrentRun and CurrentRun.Hero and CurrentRun.Hero.ObjectId then
+            pcall(ApplyEffectFromWeapon, { Id = CurrentRun.Hero.ObjectId, DestinationId = enemy.ObjectId,
+                AutoEquip = true, WeaponName = "AphroditeCharmWeapon", EffectName = "Charm", Duration = 4.0 })
+        end
+    elseif name == "AthenaBackstabVulnerability" and not wasActive and AthenaBackstabVulnerabilityApply then
+        triggerArgs.Modifier = 0.5
+        pcall(AthenaBackstabVulnerabilityApply, triggerArgs)
+    elseif name == "MarkRuptureTarget" and present and UpdateRuptureEffectStacks then
+        pcall(UpdateRuptureEffectStacks, triggerArgs)
+    elseif name == "MarkBondTarget" and not wasActive and MarkBondTargetApply then
+        pcall(MarkBondTargetApply, triggerArgs)
+    end
+    if enemy.HasHealthBar and present and UpdateHealthBar then
+        pcall(UpdateHealthBar, enemy, 0, { Force = true })
+    end
+end
+
+local function ClearSyncedOne(enemy, name)
+    local present = CanPresentEnemy(enemy)
+    if enemy.ActiveEffects then
+        enemy.ActiveEffects[name] = nil
+    end
+    local info = STATUS_BY_NAME[name]
+    if info and info.Vuln and enemy.VulnerabilityEffects then
+        enemy.VulnerabilityEffects[name] = nil
+        local minReq = MetaUpgradeData and MetaUpgradeData.VulnerabilityEffectBonusMetaUpgrade
+            and MetaUpgradeData.VulnerabilityEffectBonusMetaUpgrade.AddOutgoingDamageModifiers
+            and MetaUpgradeData.VulnerabilityEffectBonusMetaUpgrade.AddOutgoingDamageModifiers.MinRequiredVulnerabilityEffects or 2
+        if TableLength(enemy.VulnerabilityEffects) < minReq and present and RemoveVulnerabilityIndicator then
+            pcall(RemoveVulnerabilityIndicator, enemy)
+        end
+    end
+    local triggerArgs = { TriggeredByTable = enemy, triggeredById = enemy.ObjectId, EffectName = name, Exists = true }
+    if name == "DamageOverTime" and present and ClearPoisonEffectStacks then
+        pcall(ClearPoisonEffectStacks, triggerArgs)
+    elseif name == "DemeterSlow" then
+        if enemy.Slowed and present and ChillClearPresentation then
+            pcall(ChillClearPresentation, enemy, enemy.ObjectId)
+        end
+        enemy.Slowed = nil
+        enemy.SpeedMultiplier = 1
+    elseif name == "ReduceDamageOutput" and enemy.OutgoingDamageModifiers then
+        for i, data in pairs(enemy.OutgoingDamageModifiers) do
+            if data.Name == name then
+                enemy.OutgoingDamageModifiers[i] = nil
+                break
+            end
+        end
+    elseif name == "Charm" then
+        enemy.Charmed = false
+        if CharmClear then
+            pcall(CharmClear, triggerArgs)
+        end
+        pcall(ClearEffect, { Id = enemy.ObjectId, Name = "Charm" })
+    elseif name == "AthenaBackstabVulnerability" and AthenaBackstabVulnerabilityClear then
+        pcall(AthenaBackstabVulnerabilityClear, triggerArgs)
+    elseif name == "MarkRuptureTarget" and present and MarkRuptureTargetClear then
+        pcall(MarkRuptureTargetClear, triggerArgs)
+    elseif name == "MarkBondTarget" and MarkBondTargetClear then
+        pcall(MarkBondTargetClear, triggerArgs)
+    end
+    if enemy.HasHealthBar and present and UpdateHealthBar then
+        pcall(UpdateHealthBar, enemy, 0, { Force = true })
+    end
+end
+
+local function SyncEnemyStatuses(record, wanted)
+    local enemy = record.Enemy
+    if not enemy or enemy.IsDead then
+        return
+    end
+    local prev = applyingSync
+    applyingSync = true
+    for name, stacks in pairs(wanted) do
+        local localStacks = record.LocalEffects[name] or 0
+        local syncedStacks = record.SyncedEffects[name]
+        if stacks > localStacks and syncedStacks ~= stacks then
+            ApplySyncedOne(enemy, name, stacks, syncedStacks ~= nil or localStacks > 0)
+            record.SyncedEffects[name] = stacks
+        elseif stacks <= localStacks and syncedStacks then
+            record.SyncedEffects[name] = nil
+        end
+    end
+    for name in pairs(record.SyncedEffects) do
+        if not wanted[name] then
+            record.SyncedEffects[name] = nil
+            if not record.LocalEffects[name] then
+                ClearSyncedOne(enemy, name)
+            end
+        end
+    end
+    applyingSync = prev
+end
+
+local function MergedOwnerEffects(record)
+    local merged = {}
+    for name, stacks in pairs(record.LocalEffects) do
+        merged[name] = stacks
+    end
+    for _, peerState in pairs(record.PeerEffects) do
+        for name, stacks in pairs(UnpackStatus(peerState.Mask, peerState.Stacks)) do
+            merged[name] = math.max(merged[name] or 0, stacks)
+        end
+    end
+    return merged
+end
+
 local function NewRecord(enemy)
-    local record = { Enemy = enemy, Ready = true, Scale = 1, Total = 0, Applied = {}, Born = HcoTime() }
+    local record = { Enemy = enemy, Ready = true, Scale = 1, Total = 0, Applied = {}, Born = HcoTime(),
+        LocalEffects = {}, SyncedEffects = {}, PeerEffects = {}, StatusSeq = 0, StatusDirtyUntil = 0 }
     EnemyActions.NewRecord(record)
     recordOf[enemy] = record
     return record
@@ -279,7 +477,7 @@ local function BecomeOwner()
     state.Role, state.Owner = OWNER, nil
     HcoFoesReset()
     for id, record in pairs(state.Foes) do
-        record.Applied, record.Total, record.Latest = {}, 0, nil
+        record.Applied, record.Total, record.Latest, record.RemoteHealth = {}, 0, nil, nil
         EnemyActions.ResetRecord(record)
         state.LastId = math.max(state.LastId, id)
     end
@@ -306,7 +504,7 @@ local function BecomeFollower(owner)
     HcoFoesReset()
     for _, record in pairs(state.Foes) do
         record.Id = nil
-        record.Applied, record.Total, record.Latest = {}, 0, nil
+        record.Applied, record.Total, record.Latest, record.RemoteHealth = {}, 0, nil, nil
         EnemyActions.ResetRecord(record)
         record.Decision = 0
         state.Loose[record] = true
@@ -328,11 +526,12 @@ local function FollowAnother(owner)
     state.Owner = owner
     HcoFoesReset()
     for _, record in pairs(state.Foes) do
-        record.Total, record.Latest = 0, nil
+        record.Total, record.Latest, record.RemoteHealth = 0, nil, nil
         EnemyActions.ResetRecord(record)
         record.Decision = 0
     end
     state.Latest, state.LastSeq, state.FirstNews = {}, nil, nil
+    state.Done, state.SpawnedAll, state.Cleared, state.OwnerPaused = {}, false, false, false
     HcoLog("Los enemigos los maneja el jugador " .. owner.Number)
 end
 
@@ -356,11 +555,29 @@ local function Locate(peer)
     return same, not same and peer.Leaving and peer.Next == room.Name and peer.Depth == here.Depth - 1
 end
 
+local function ForgetPeerContributions(friend)
+    for _, record in pairs(state.Foes) do
+        record.Applied[friend] = nil
+        if record.PeerEffects[friend] then
+            record.PeerEffects[friend] = nil
+            SyncEnemyStatuses(record, MergedOwnerEffects(record))
+        end
+    end
+end
+
 local function UpdateRole(now, dead)
     local owner, before, fighters, connecting = nil, 0, dead and 0 or 1, false
     local ownerIsHere = false
     state.Near, state.Missing = {}, nil
+    state.PeerEpochs = state.PeerEpochs or {}
+    for number, previous in pairs(state.PeerEpochs) do
+        if Friends.Get(number) ~= previous then
+            ForgetPeerContributions(previous)
+            state.PeerEpochs[number] = nil
+        end
+    end
     for _, friend in ipairs(Friends.All()) do
+        state.PeerEpochs[friend.Number] = friend
         local peer = friend.Peer
         local same, coming = Locate(peer)
         connecting = connecting or (friend.Connected and not peer)
@@ -414,10 +631,51 @@ end
 
 ------------------------------------------------------------------- Dueno: que mando
 
+local function IsInvulnerable(enemy)
+    return (enemy.InvulnerableFlags ~= nil and not IsEmpty(enemy.InvulnerableFlags))
+        or (enemy.PersistentInvulnerableFlags ~= nil and not IsEmpty(enemy.PersistentInvulnerableFlags))
+end
+
+local function PresentRemoteImpact(record, isArmor, from)
+    local enemy = record.Enemy
+    if not enemy or enemy.IsDead or (enemy.Health or 0) <= 0 or enemy.InTransition or IsInvulnerable(enemy)
+        or not CanPresentEnemy(enemy) then
+        return
+    end
+    local now = HcoTime()
+    if record.LastRemoteFlash and now - record.LastRemoteFlash < 0.09 then
+        return
+    end
+    record.LastRemoteFlash = now
+    local id = enemy.ObjectId
+    local angle = from and HcoHasUnit(from) and GetAngleBetween({ Id = from, DestinationId = id }) or nil
+    if Flash then
+        Flash({ Id = id, Speed = isArmor and 2 or 0.85, MinFraction = isArmor and 1 or 0.7,
+            MaxFraction = 0.0, Color = isArmor and Color.ArmorFlashGold or Color.White,
+            Duration = isArmor and 0.24 or 0.15, ExpireAfterCycle = true })
+    end
+    if Shake then
+        Shake({ Id = id, Distance = isArmor and 10 or 6, Speed = isArmor and 650 or 550, Duration = 0.15, Angle = angle })
+    end
+    local spark = isArmor and "HitSparkArmor" or (GetDamagedFx and GetDamagedFx(enemy, nil))
+    if spark then
+        CreateAnimation({ DestinationId = id, Name = spark, Angle = angle and (angle + 180) or 0,
+            Scale = isArmor and enemy.HitSparkScale or nil, OffsetZ = isArmor and enemy.HitSparkOffsetZ or nil })
+    end
+end
+
+local function ShowRemoteDamageText(enemy, amount)
+    if amount >= 1 and DisplayDamageText and ScreenAnchors and CanPresentEnemy(enemy) and not IsInvulnerable(enemy) then
+        -- El juego necesita una clave de agrupacion. Separa estos numeros de los golpes locales.
+        thread(DisplayDamageText, enemy, { DamageAmount = math.floor(amount + 0.5), IsCrit = false, EffectName = "HcoRemoteDamage" })
+    end
+end
+
 local function FoeFlags(record, now)
     local enemy = record.Enemy
     return (enemy.IsAggroed and AGGROED or 0) + (enemy.InTransition and CHANGING or 0) + (enemy.IsClone and CLONE or 0)
         + (record.Fresh and now - record.Born < 1.5 and FRESH or 0) + (EnemyActions.IsStunned(record, now) and STUNNED or 0)
+        + (IsInvulnerable(enemy) and INVULNERABLE or 0)
 end
 
 local function SendFoes(now)
@@ -461,6 +719,8 @@ local function SendFoes(now)
                 record.X or 0, record.Y or 0, GetAngle({ Id = enemy.ObjectId }) or 0, enemy.Health or 0,
                 enemy.MaxHealth or 0, enemy.HealthBuffer or 0, record.Stage or 0, record.Attacks,
                 record.Moves, record.Hops, record.AttackWeapon or "", record.Point)
+            local mask, stacks = PackStatus(MergedOwnerEffects(record))
+            HcoFoeStatus(mask, stacks, EnemyActions.StunMs(record, now))
             for _, friend in ipairs(state.Near) do
                 HcoFoeAck(friend.Number, record.Applied[friend] or 0)
             end
@@ -473,11 +733,6 @@ end
 
 ------------------------------------------------------------------- Dueno: los golpes de los demas
 
-local function IsInvulnerable(enemy)
-    return (enemy.InvulnerableFlags ~= nil and not IsEmpty(enemy.InvulnerableFlags))
-        or (enemy.PersistentInvulnerableFlags ~= nil and not IsEmpty(enemy.PersistentInvulnerableFlags))
-end
-
 -- Es como el juego reparte el dano entre enemigos unidos: sin atacante, asi que no activa nada mio.
 local function DamageQuietly(enemy, amount)
     if enemy.IsDead then
@@ -489,29 +744,36 @@ local function DamageQuietly(enemy, amount)
     enemy.SkipDamageText = skipText
 end
 
-local function ApplyHit(record, amount)
+local function ApplyHit(record, amount, from)
     local enemy = record.Enemy
-    if IsInvulnerable(enemy) or enemy.InTransition or not enemy.Health then
+    if amount <= 0.01 or enemy.IsDead or IsInvulnerable(enemy) or enemy.InTransition or not enemy.Health then
         return
     end
     SharedEnemies.Stats.Applied = SharedEnemies.Stats.Applied + amount
-    if (enemy.HitShields or 0) > 0 then
+    local health, armor, shields = enemy.Health, enemy.HealthBuffer or 0, enemy.HitShields or 0
+    if shields > 0 then
         DamageQuietly(enemy, amount)
-        return
-    end
-    -- La armadura se rompe con un golpe aparte: el juego descarta lo que sobra.
-    local armor = enemy.HealthBuffer or 0
-    if armor > 0 then
-        DamageQuietly(enemy, math.min(armor, amount))
-        amount = amount - armor
-    end
-    if amount > 0.01 then
-        if enemy.AIEndHealthThreshold then
-            amount = math.min(amount, enemy.Health - enemy.MaxHealth * enemy.AIEndHealthThreshold + 1)
+    else
+        -- La armadura se rompe con un golpe aparte.
+        if armor > 0 then
+            DamageQuietly(enemy, math.min(armor, amount))
+            amount = amount - armor
         end
-        if amount > 0 then
-            DamageQuietly(enemy, amount)
+        if amount > 0.01 then
+            if enemy.AIEndHealthThreshold then
+                amount = math.min(amount, enemy.Health - enemy.MaxHealth * enemy.AIEndHealthThreshold + 1)
+            end
+            if amount > 0 then
+                DamageQuietly(enemy, amount)
+            end
         end
+    end
+    local armorLoss = armor - (enemy.HealthBuffer or 0)
+    local appliedAmount = health - enemy.Health + armorLoss
+    if appliedAmount > 0.01 or (enemy.HitShields or 0) < shields then
+        PresentRemoteImpact(record, armorLoss > 0 or (enemy.HitShields or 0) < shields, from)
+        state.SendSoon = true
+        ShowRemoteDamageText(enemy, appliedAmount)
     end
 end
 
@@ -524,12 +786,22 @@ local function ReceiveHits(now, friend)
             local amount = total - (record.Applied[friend] or 0)
             if amount > 0.01 then
                 record.Applied[friend] = total
-                ApplyHit(record, amount)
+                local hero = CoopPlayers.GetHero(number)
+                ApplyHit(record, amount, hero and hero.ObjectId)
+            end
+            local sMask, sStacks, sStunMs, sSeq = HcoHitStatusOf(number, here.Place, here.Depth, id)
+            if sMask and HasFlag(flags, HIT_STATUS) then
+                local prev = record.PeerEffects[friend]
+                if not prev or prev.Seq ~= sSeq or prev.Mask ~= sMask or prev.Stacks ~= sStacks then
+                    record.PeerEffects[friend] = { Mask = sMask, Stacks = sStacks, Seq = sSeq }
+                    SyncEnemyStatuses(record, MergedOwnerEffects(record))
+                    state.SendSoon = true
+                end
             end
             if age < PUSH_NEWS then
                 if HasFlag(flags, HIT_STUNNED) then
                     record.StunnedBy = friend
-                    EnemyActions.Stun(record)
+                    EnemyActions.Stun(record, sStunMs and sStunMs > 0 and sStunMs / 1000 or nil)
                 elseif record.StunnedBy == friend then
                     record.StunnedBy = nil
                     EnemyActions.WakeUp(record)
@@ -663,7 +935,7 @@ local function CreateCopy(id, name, latest)
             SetAlpha({ Id = enemy.ObjectId, Fraction = 0.4 })
         end
         record.Ready = true
-        if enemy.UseBossHealthBar then
+        if enemy.UseBossHealthBar and CanPresentEnemy(enemy) then
             CreateHealthBar(enemy)
         end
     end)
@@ -708,7 +980,7 @@ local function EndStage(enemy)
     if enemy.AIEndHealthThreshold then
         enemy.Health = math.min(enemy.Health, enemy.MaxHealth * enemy.AIEndHealthThreshold)
         if not IsInvulnerable(enemy) then
-            SetUnitInvulnerable(enemy)
+            SetUnitInvulnerable(enemy, "HcoOwnerProt")
         end
     end
     if enemy.AIEndWithSpawnedEncounter and enemy.SpawnedEncounter then
@@ -724,7 +996,7 @@ local function UpdateArmor(enemy, armor)
     if before > 0 and armor <= 0 then
         enemy.HealthBuffer = 0
         DoEnemyHealthBufferDeplete(enemy)
-        thread(ArmorBreakPresentation, enemy)
+        if CanPresentEnemy(enemy) and ArmorBreakPresentation then thread(ArmorBreakPresentation, enemy) end
     elseif before <= 0 and armor > 0 then
         enemy.HealthBuffer = armor
         DoEnemyHealthBuffered(enemy)
@@ -733,7 +1005,7 @@ local function UpdateArmor(enemy, armor)
     end
 end
 
-local function UpdateHealth(record, latest)
+local function UpdateHealth(record, latest, previous)
     local enemy = record.Enemy
     if record.Stage and latest.Stage > record.Stage then
         EndStage(enemy)
@@ -761,18 +1033,66 @@ local function UpdateHealth(record, latest)
     if limit and latest.Health <= limit then
         enemy.Health = latest.Health
         if not IsInvulnerable(enemy) then
-            SetUnitInvulnerable(enemy)
+            SetUnitInvulnerable(enemy, "HcoOwnerProt")
         end
     elseif latest.Health <= 0 then
         enemy.Health = 0
     else
         enemy.Health = math.min(latest.Health, math.max(Lowest(enemy), latest.Health - pending))
     end
-    if enemy.Health ~= health or (enemy.HealthBuffer or 0) ~= armor or enemy.HitShields ~= shields then
+    local healthLoss = health - enemy.Health
+    local armorLoss = armor - (enemy.HealthBuffer or 0)
+    local shieldLoss = shields - (enemy.HitShields or 0)
+    if previous and previous[5] == latest.MaxHealth and previous[6] == latest.Stage
+        and not latest.Invulnerable and not IsInvulnerable(enemy) and not enemy.IsDead then
+        -- Compara valores confirmados, no la prediccion local. El acuse cuenta
+        -- tambien los golpes propios que ya se mostraron entre dos instantaneas.
+        local ack = math.max(0, latest.Ack - previous[4])
+        local shieldsDown = math.max(0, previous[3] - latest.HitShields)
+        local ownShieldHits = math.min(shieldsDown, ack)
+        local remoteShield = shieldLoss > 0 and shieldsDown > ownShieldHits
+        local confirmedLoss = previous[1] + previous[2] - latest.Health - latest.Armor
+        local remoteDamage = math.min(math.max(0, healthLoss + armorLoss), math.max(0, confirmedLoss - (ack - ownShieldHits)))
+        if remoteDamage > 0.01 or remoteShield then
+            PresentRemoteImpact(record, armorLoss > 0 or remoteShield)
+            ShowRemoteDamageText(enemy, remoteDamage)
+        end
+    end
+    if CanPresentEnemy(enemy) and (healthLoss ~= 0 or armorLoss ~= 0 or shieldLoss ~= 0) then
         if not enemy.HasHealthBar and not enemy.UseBossHealthBar and enemy.Health < enemy.MaxHealth and enemy.Health > 0 then
             CreateHealthBar(enemy)
         end
         UpdateHealthBar(enemy, 0, { Force = true })
+    end
+end
+
+local function SyncProtection(record, latest, now)
+    local enemy = record.Enemy
+    if latest.Invulnerable then
+        record.ProtDesyncSince = nil
+        if not (enemy.InvulnerableFlags and enemy.InvulnerableFlags.HcoOwnerProt) then
+            SetUnitInvulnerable(enemy, "HcoOwnerProt")
+        end
+        return
+    end
+    if enemy.InvulnerableFlags and enemy.InvulnerableFlags.HcoOwnerProt then
+        SetUnitVulnerable(enemy, "HcoOwnerProt")
+    end
+    if record.Stage and latest.Stage > record.Stage and enemy.InTransition and not latest.Changing then
+        enemy.InTransition = nil
+    end
+    if not latest.Changing and not enemy.InTransition and (not record.Stage or latest.Stage == record.Stage) and IsInvulnerable(enemy) then
+        record.ProtDesyncSince = record.ProtDesyncSince or now
+        if now - record.ProtDesyncSince > 0.6 then
+            for flag in pairs(ShallowCopyTable(enemy.InvulnerableFlags or {})) do
+                if flag ~= "HcoWait" then
+                    SetUnitVulnerable(enemy, flag)
+                end
+            end
+            record.ProtDesyncSince = nil
+        end
+    else
+        record.ProtDesyncSince = nil
     end
 end
 
@@ -785,11 +1105,22 @@ local function UpdateCopy(record, latest)
         thread(AggroUnit, enemy)
     end
     if latest.Stunned and not enemy.InTransition then
-        EnemyActions.Stun(record)
+        EnemyActions.Stun(record, latest.StunMs and latest.StunMs > 0 and latest.StunMs / 1000 or nil)
     else
         EnemyActions.WakeUp(record)
     end
-    UpdateHealth(record, latest)
+    if latest.StatusMask ~= nil then
+        SyncEnemyStatuses(record, UnpackStatus(latest.StatusMask, latest.StatusStacks))
+    end
+    SyncProtection(record, latest, HcoTime())
+    local previous = record.RemoteHealth
+    UpdateHealth(record, latest, previous)
+    if not previous then
+        previous = {}
+        record.RemoteHealth = previous
+    end
+    previous[1], previous[2], previous[3] = latest.Health, latest.Armor, latest.HitShields
+    previous[4], previous[5], previous[6] = latest.Ack, latest.MaxHealth, latest.Stage
 end
 
 -- Murio en el juego del dueno. Si le pegue hace poco, para mis mejoras lo mate yo.
@@ -872,10 +1203,15 @@ local function ReadFoes(now, topId, flags, encounters, types)
         latest.At = now - age / 1000
         latest.Aggroed, latest.Changing = HasFlag(marks, AGGROED), HasFlag(marks, CHANGING)
         latest.Clone, latest.Fresh, latest.Stunned = HasFlag(marks, CLONE), HasFlag(marks, FRESH), HasFlag(marks, STUNNED)
+        latest.Invulnerable = HasFlag(marks, INVULNERABLE)
         latest.Target, latest.Encounter, latest.HitShields = target, encounter, shields
         latest.Type, latest.ObjectId, latest.Weapon = kind, objectId, weapon
         latest.X, latest.Y, latest.Angle = x, y, angle
         latest.Health, latest.MaxHealth, latest.Armor, latest.Ack, latest.Stage = health, maxHealth, armor, ack, stage
+        local sMask, sStacks, sStunMs = HcoFoeStatusOf(id)
+        if sMask then
+            latest.StatusMask, latest.StatusStacks, latest.StunMs = sMask, sStacks, sStunMs
+        end
         local record = state.Foes[id]
         if record and kind ~= HcoHash(record.Enemy.Name) then
             state.Foes[id] = nil -- cambio el dueno, y para el ese numero es otro
@@ -919,10 +1255,15 @@ local function SendHits(now)
     local any = false
     for id, record in pairs(state.Foes) do
         local pushing, stunned = record.PushUntil and now < record.PushUntil, EnemyActions.IsStunned(record, now)
-        if record.Latest and (pushing or stunned or EnemyActions.JustWokeUp(record, now) or record.Total > record.Latest.Ack + 0.01) then
+        local mask, stacks = PackStatus(record.LocalEffects)
+        local hasStatus = mask > 0 or record.StatusDirtyUntil > now
+        if record.Latest and (pushing or stunned or EnemyActions.JustWokeUp(record, now) or hasStatus or record.Total > record.Latest.Ack + 0.01) then
             any = true
-            HcoHit(id, record.Total, (pushing and HIT_PUSHED or 0) + (stunned and HIT_STUNNED or 0),
+            local sendStatus = hasStatus or record.StatusSeq > 0
+            local flags = (pushing and HIT_PUSHED or 0) + (stunned and HIT_STUNNED or 0) + (sendStatus and HIT_STATUS or 0)
+            HcoHit(id, record.Total, flags,
                 pushing and record.PushX or record.Latest.X, pushing and record.PushY or record.Latest.Y)
+            HcoHitStatus(mask, stacks, EnemyActions.StunMs(record, now), record.StatusSeq)
         end
     end
     if any then
@@ -998,9 +1339,13 @@ local function IsMainEncounter(encounter)
     return encounter ~= nil and encounter == room.Encounter
 end
 
+local function IsChallengeEncounter(encounter)
+    local room = CurrentRun and CurrentRun.CurrentRoom
+    return room ~= nil and encounter ~= nil and encounter ~= room.Encounter and encounter == room.ChallengeEncounter
+end
+
 local function IsLocalEncounter(encounter)
-    local room = CurrentRun.CurrentRoom
-    return encounter ~= nil and encounter ~= room.Encounter and encounter == room.ChallengeEncounter
+    return IsChallengeEncounter(encounter) and not Active()
 end
 
 ------------------------------------------------------------------- Lo que se cambia del juego
@@ -1112,11 +1457,38 @@ local function HookSpawns()
         Finish(encounter, isMain)
     end)
 
+    if StartChallengeEncounter then
+        Hook("StartChallengeEncounter", function(challengeSwitch, ...)
+            if Active() then
+                state.SpawnedAll = false
+                state.Cleared = false
+                state.SendSoon = true
+            end
+            return original.StartChallengeEncounter(challengeSwitch, ...)
+        end)
+    end
+
+    if HandleThanatosSpawn then
+        Hook("HandleThanatosSpawn", function(eventSource, ...)
+            return Dice("thanatos", original.HandleThanatosSpawn, eventSource, ...)
+        end)
+    end
+
     Hook("CheckForAllEnemiesDead", function(encounter, ...)
-        if Following() and (encounter == nil or IsMainEncounter(encounter)) then
+        local isChallenge = IsChallengeEncounter(encounter)
+        if Following() and (encounter == nil or IsMainEncounter(encounter) or isChallenge) then
             Safe(WaitForCleared)
         end
-        return original.CheckForAllEnemiesDead(encounter, ...)
+        local results = table.pack(original.CheckForAllEnemiesDead(encounter, ...))
+        -- Limpieza de bloqueo tras encuentro de Thanatos: evita que queden copias o marcas colgadas.
+        if Active() and encounter and (encounter.ThanatosId ~= nil or encounter.EncounterType == "Thanatos") then
+            for id, enemy in pairs(RequiredKillEnemies or {}) do
+                if enemy and (enemy.IsDead or enemy.Name == "NPC_Thanatos_Field_01") then
+                    RequiredKillEnemies[id] = nil
+                end
+            end
+        end
+        return table.unpack(results, 1, results.n)
     end)
 
     Hook("StartEncounter", function(run, room, encounter, ...)
@@ -1143,7 +1515,118 @@ local function HookSpawns()
     end)
 end
 
+local ROOM_OBJECT, BREAKABLE, FUSE, PILLAR = 9, 1, 2, 3
+local pillarTypes = { "TartarusPillarBase04", "TartarusHalfPillarBase04", "AsphodelPillar06",
+    "AsphodelDestructibleStalagmite", "ElysiumPillar06", "ElysiumDestructiblePillar", "StyxDestructiblePillar", "SurfaceDestructiblePillar" }
+local function PillarType(name)
+    if not name then return end
+    for _, base in ipairs(pillarTypes) do
+        if name == base or name == base .. "A" or name == base .. "B" or name == base .. "C" then return base end
+    end
+end
+local function PillarReaction(name)
+    return PillarType(name) and ObstacleData[name] and ObstacleData[name].ImpactReaction
+end
+local breaks = { Breakable = true, BreakableAsphodel = true, BreakableElysium = true, BreakableStyx = true, BreakableHighValue = true }
+local function ObjectKind(object)
+    if breaks[object.Name] then return BREAKABLE end
+    if object.Name == "BlastCubeFused" and not object.PostFuseRevive then return FUSE end
+end
+
+local function SendObject(kind, at, stage)
+    if kind and at and at.X and CurrentDeathAreaRoom == nil and not (isLeaving and isLeaving()) then
+        HcoAction(ROOM_OBJECT, kind, (stage or 0) * 60, at.X, at.Y)
+    end
+end
+
+function SharedEnemies.PlayRoomObject(kind, x, y, age, angle)
+    if not Active() or not state.Here or CurrentDeathAreaRoom ~= nil or (isLeaving and isLeaving()) then return end
+    if kind == PILLAR then
+        local room, target
+        room = CurrentRun.CurrentRoom
+        for _, base in ipairs(pillarTypes) do
+            for _, id in ipairs(GetIdsByType({ Name = base }) or {}) do
+                local at = GetLocation({ Id = id })
+                if at and math.abs(at.X - x) <= 2 and math.abs(at.Y - y) <= 2 then
+                    if target then return end
+                    target = id
+                end
+            end
+        end
+        if not target then return end
+        local saved = room.ObjectStates and room.ObjectStates[target]
+        local name = saved and saved.SwapData or GetName({ Id = target })
+        local reaction = PillarReaction(name)
+        local nextName = reaction and reaction.SwapData
+        local data = nextName and ObstacleData[nextName]
+        local stage = nextName and ({ A = 1, B = 2, C = 3 })[nextName:sub(-1)]
+        if not data or not stage or math.abs(angle - stage * 60) > 0.01 or not IdExists({ Id = target }) then return end
+        if reaction.Animation then
+            SetAnimation({ DestinationId = target, Name = reaction.Animation })
+            RecordObjectState(room, target, "Animation", reaction.Animation)
+        end
+        if reaction.CausesOcclusion ~= nil then
+            SetThingProperty({ Property = "CausesOcclusion", Value = reaction.CausesOcclusion, DestinationId = target })
+        end
+        local replacement = DeepCopyTable(data)
+        replacement.ObjectId = target
+        if MapState and MapState.ActiveObstacles then MapState.ActiveObstacles[target] = replacement end
+        AttachLua({ Id = target, Table = replacement })
+        if replacement.SpawnPropertyChanges then ApplyUnitPropertyChanges(replacement, replacement.SpawnPropertyChanges, true) end
+        if replacement.OnSpawnFireFunction == "RegenerateElysiumPillar" and RegenerateElysiumPillar then
+            thread(RegenerateElysiumPillar, replacement, CurrentRun)
+        end
+        RecordObjectState(room, target, "SwapData", nextName)
+        return
+    end
+    if kind ~= BREAKABLE and kind ~= FUSE then return end
+    -- El nombre puede variar por el oro local. Exige una unica coincidencia en el mismo punto.
+    local target
+    for id, object in pairs(ActiveEnemies or {}) do
+        if ObjectKind(object) == kind and not object.IsDead and HcoHasUnit(id) then
+            local at = GetLocation({ Id = id })
+            if at and math.abs(at.X - x) <= 2 and math.abs(at.Y - y) <= 2 then
+                if target then return end
+                target = object
+            end
+        end
+    end
+    if not target or target.HcoRemoteObject or (kind == FUSE and target.FuseActivated) then return end
+    target.HcoRemoteObject = true
+    HcoLog("Objeto remoto: tipo=" .. kind .. " unidad=" .. target.ObjectId)
+    if kind == BREAKABLE then
+        -- Sin atacante remoto: el motor conserva la recompensa local de este objeto, una sola vez.
+        original.Kill(target, { triggeredById = target.ObjectId, SkipOnDeathFunction = true })
+    else
+        local room, id = CurrentRun.CurrentRoom, target.ObjectId
+        local delay = math.max(0.05, (target.FuseDuration or 1.5) - (age or 0))
+        target.FuseActivated, target.CannotDieFromDamage = true, true
+        if target.FuseAnimation then SetAnimation({ DestinationId = id, Name = target.FuseAnimation }) end
+        thread(function()
+            wait(delay, RoomThreadName)
+            if CurrentRun.CurrentRoom ~= room or (isLeaving and isLeaving()) or target.IsDead
+                or ActiveEnemies[id] ~= target or not HcoHasUnit(id) then return end
+            -- La explosion remota es solo visual; no dispara el arma de muerte del mapa.
+            SetUnitProperty({ DestinationId = id, Property = "OnDeathWeapon", Value = "null" })
+            target.SpawnsEnemyOnDeath, target.OnDeathShakeScreenSpeed = false, nil
+            CreateAnimation({ DestinationId = id, Name = "ZagGrenadeExplosionBase" })
+            original.Kill(target, { triggeredById = id, SkipOnDeathFunction = true })
+        end)
+    end
+end
+
 local function HookDamage()
+    if DoReaction then
+        Hook("DoReaction", function(victim, reaction, ...)
+            local id = victim and victim.ObjectId
+            local name = id and GetName({ Id = id })
+            local at = name and PillarType(name) and reaction and reaction.SwapData and GetLocation({ Id = id })
+            local result = original.DoReaction(victim, reaction, ...)
+            local stage = at and ({ A = 1, B = 2, C = 3 })[reaction.SwapData:sub(-1)]
+            if stage then SendObject(PILLAR, at, stage) end
+            return result
+        end)
+    end
     local function IsMine(args)
         local attacker = args.AttackerTable
         if attacker == nil then
@@ -1158,6 +1641,12 @@ local function HookDamage()
             return original.Damage(victim, args)
         end
         local record = recordOf[victim]
+        if record and record.Id and args.EffectName then
+            local info = STATUS_BY_NAME[args.EffectName]
+            if info and info.Damaging and record.SyncedEffects[args.EffectName] and not record.LocalEffects[args.EffectName] then
+                return -- el dano de un estado remoto lo descuenta quien lo aplico
+            end
+        end
         if record and record.Id and Following() then
             if not IsMine(args) then
                 return
@@ -1173,18 +1662,25 @@ local function HookDamage()
     Hook("DamageEnemy", function(victim, args)
         local record = recordOf[victim]
         local shields = victim.HitShields or 0
+        local kind = not victim.IsDead and not victim.HcoRemoteObject and ObjectKind(victim)
+        local fuseWasLit = victim.FuseActivated
         original.DamageEnemy(victim, args)
+        if kind == FUSE and not fuseWasLit and victim.FuseActivated and IsMine(args) and HcoHasUnit(victim.ObjectId) then
+            SendObject(kind, GetLocation({ Id = victim.ObjectId }))
+        end
         if not record or not record.Id or not Active() or (args.DamageAmount or 0) <= 0 then
             return
         elseif not Following() then
             if args.AttackerTable and IsMine(args) then
                 EnemyActions.MyHit(record, HcoTime())
+                state.SendSoon = true
             end
         else
             local amount = (victim.HitShields or 0) < shields and 1 or args.DamageAmount
             local now = HcoTime()
             record.Total = record.Total + math.ceil(amount * 16) / 16
             record.LastHit, record.LastHitTime = args, now
+            state.SendSoon = true
             EnemyActions.MyHit(record, now)
             SharedEnemies.Stats.Hits = SharedEnemies.Stats.Hits + 1
         end
@@ -1199,7 +1695,14 @@ local function HookDamage()
         elseif victim and Active() and IsShared(victim.Name) then
             return AsLocal(original.Kill, victim, args)
         end
-        return original.Kill(victim, args)
+        local relay = victim and not victim.IsDead and not victim.HcoRemoteObject and args and IsMine(args)
+            and ObjectKind(victim) == BREAKABLE
+        local at = relay and victim.ObjectId and HcoHasUnit(victim.ObjectId) and GetLocation({ Id = victim.ObjectId })
+        local result = original.Kill(victim, args)
+        if relay and victim.IsDead then
+            SendObject(BREAKABLE, at)
+        end
+        return result
     end)
 end
 
@@ -1394,7 +1897,114 @@ function SharedEnemies.Stop()
     stopped, notice = true, nil
 end
 
-function SharedEnemies.Install()
+-- El motor guarda el lua_State que registra cada callback. Una corrutina de carga
+-- puede liberarse antes de que el motor llame al callback en otra sala.
+function SharedEnemies.RegisterStatusCallbacks()
+    local _, main = coroutine.running()
+    if not main then
+        HcoLog("AVISO: callbacks de estados omitidos fuera del hilo principal de Lua")
+        return
+    end
+    if OnEffectApply then
+        OnEffectApply { function(triggerArgs)
+            if applyingSync or not Active() or not triggerArgs then
+                return
+            end
+            local victim = triggerArgs.TriggeredByTable
+            local record = victim and recordOf[victim]
+            if not record or not record.Id then
+                return
+            end
+            local name = triggerArgs.EffectName
+            if STUN_EFFECTS[name] then
+                EnemyActions.OnStunApplied(record, triggerArgs.Duration)
+                record.StatusDirtyUntil = HcoTime() + 0.6
+            elseif STATUS_BY_NAME[name] then
+                local stacks = math.max(1, math.min(15, math.floor(triggerArgs.Stacks or 1)))
+                if record.LocalEffects[name] ~= stacks then
+                    record.LocalEffects[name] = stacks
+                    record.StatusSeq = (record.StatusSeq + 1) % 65536
+                    record.StatusDirtyUntil = HcoTime() + 0.6
+                    state.SendSoon = true
+                end
+            end
+        end }
+    end
+    if OnEffectCleared then
+        OnEffectCleared { function(triggerArgs)
+            if applyingSync or not Active() or not triggerArgs then
+                return
+            end
+            local victim = triggerArgs.TriggeredByTable
+            local record = victim and recordOf[victim]
+            local name = triggerArgs.EffectName
+            if record and record.Id and name and record.LocalEffects[name] then
+                record.LocalEffects[name] = nil
+                record.StatusSeq = (record.StatusSeq + 1) % 65536
+                record.StatusDirtyUntil = HcoTime() + 0.6
+                state.SendSoon = true
+                if state.Role == OWNER then
+                    SyncEnemyStatuses(record, MergedOwnerEffects(record))
+                end
+            end
+        end }
+    end
+    if OnEffectStackDecrease then
+        OnEffectStackDecrease { function(triggerArgs)
+            if applyingSync or not Active() or not triggerArgs then
+                return
+            end
+            local victim = triggerArgs.TriggeredByTable
+            local record = victim and recordOf[victim]
+            local name = triggerArgs.EffectName
+            if record and record.Id and name and record.LocalEffects[name] then
+                local stacks = math.floor(triggerArgs.Stacks or 0)
+                record.LocalEffects[name] = stacks > 0 and math.min(15, stacks) or nil
+                record.StatusSeq = (record.StatusSeq + 1) % 65536
+                record.StatusDirtyUntil = HcoTime() + 0.6
+                state.SendSoon = true
+            end
+        end }
+    end
+end
+
+local function HookHealthPresentation()
+    local update, create, deferred = UpdateHealthBar, CreateHealthBar, DeferredCombatPresentation
+    if update then
+        UpdateHealthBar = function(enemy, ...)
+            if CanPresentEnemy(enemy) and CombatPresentationDeferredHealthBars then
+                return update(enemy, ...)
+            end
+        end
+    end
+    if create then
+        CreateHealthBar = function(enemy, ...)
+            if CanPresentEnemy(enemy) then
+                return create(enemy, ...)
+            end
+        end
+    end
+    if deferred then
+        DeferredCombatPresentation = function(...)
+            if not EnemyHealthDisplayAnchors then
+                CombatPresentationDeferredHealthBars = {}
+                return
+            end
+            if CombatPresentationDeferredHealthBars then
+                for id, args in pairs(CombatPresentationDeferredHealthBars) do
+                    if not CanPresentEnemy(args[1]) or EnemyHealthDisplayAnchors[id] ~= args[2] then
+                        CombatPresentationDeferredHealthBars[id] = nil
+                    end
+                end
+                return deferred(...)
+            end
+        end
+    end
+end
+
+function SharedEnemies.Install(roomIsLeaving)
+    isLeaving = roomIsLeaving
+    HookHealthPresentation()
     HookSpawns()
     HookDamage()
     HookBosses()

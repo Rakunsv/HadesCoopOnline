@@ -106,4 +106,12 @@ static void TestTrade() {
     CHECK(Encode(state, s) == kStateSize && Decode(s, kStateSize, read) && read.session.style == 3);
     state.session.style = 4;
     CHECK(Encode(state, s) == 0);
+
+    // Desafio de cofre (Infernal Trove) en Session::flags.
+    state = Make(1, 1, 0, 0);
+    state.session.room = 1, state.session.depth = 1, state.session.flags = Session::kOwner | Session::kChallenge;
+    state.session.pact = Session::kAllPact;
+    CHECK(Encode(state, s) == kStateSize && Decode(s, kStateSize, read) && (read.session.flags & Session::kChallenge) != 0 && read.session.pact == Session::kAllPact);
+    state.session.pact = Session::kAllPact + 1;
+    CHECK(Encode(state, s) == 0);
 }

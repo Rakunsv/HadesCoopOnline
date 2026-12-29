@@ -10,7 +10,7 @@ local FriendEffects = ModRequire "FriendEffects.lua"
 local Dash = ModRequire "Dash.lua"
 
 -- Los mismos numeros que ActionKind en protocol.h
-local CHARGE, FIRE, CANCEL, DASH, EFFECT, EFFECT_AT = 1, 2, 3, 4, 5, 6
+local CHARGE, FIRE, CANCEL, DASH, EFFECT, EFFECT_AT, RELEASE, PROJ_DEATH = 1, 2, 3, 4, 5, 6, 7, 8
 
 -- Por la red viaja la posicion en esta lista, nunca un nombre. Cambiarla obliga a subir
 -- kLobbyVersion en steam_net.h.
@@ -34,6 +34,10 @@ for _, group in ipairs(GROUPS) do
     end
 end
 local EFFECTS = {} -- las que se disparan solas
+local impactById, impactByProjectile = {}, {}
+for _, impact in ipairs(FriendEffects.Impacts) do
+    impactById[impact.Id], impactByProjectile[impact.Projectile] = impact, impact
+end
 for _, name in ipairs(FriendEffects.Weapons) do
     if not NUMBER[name] then
         table.insert(WEAPONS, name)
@@ -42,9 +46,24 @@ for _, name in ipairs(FriendEffects.Weapons) do
     end
 end
 
+local dynamicLoaded = false
+local function EnsureDynamicWeapons()
+    if dynamicLoaded or not WeaponData then
+        return
+    end
+    dynamicLoaded = true
+    for _, name in ipairs(FriendEffects.DynamicWeapons()) do
+        if not NUMBER[name] and #WEAPONS + 1 < FriendEffects.FirstImpact then
+            table.insert(WEAPONS, name)
+            NUMBER[name] = #WEAPONS
+            EFFECTS[name] = true
+        end
+    end
+end
+
 -- Mueven al personaje: la posicion ya llega por la red, asi que solo se muestra la animacion.
 local DASHES = { RushWeapon = true, RamWeapon = true, SpearRushWeapon = true }
-local USES_AMMO = { RangedWeapon = true, GunWeapon = true, GunWeaponDash = true, SniperGunWeapon = true, SniperGunWeaponDash = true }
+local USES_AMMO = { RangedWeapon = true, SpearWeaponThrow = true, GunWeapon = true, GunWeaponDash = true, SniperGunWeapon = true, SniperGunWeaponDash = true }
 
 -- Caen donde se apunto. Las demas salen derecho.
 local THROWN = { RangedWeapon = true, GunGrenadeToss = true }
@@ -54,7 +73,7 @@ local WEAPON_CHANGES = {
     ChargeTime = 0, MinChargeToFire = 0, FireOnRelease = false, Cooldown = 0, ReloadTime = 0,
     SelfVelocity = 0, AutoLock = false, ShowFreeAimLine = false, IgnoreOwnerAttackDisabled = true,
 }
-local PROJECTILE_CHANGES = { AffectsEnemies = false, DamageLow = 0, DamageHigh = 0, ImpactVelocity = 0 }
+local PROJECTILE_CHANGES = { AffectsEnemies = false, AffectsSelf = false, AffectsFriends = false, DamageLow = 0, DamageHigh = 0, ImpactVelocity = 0, VacuumStrength = 0, ProjectileDefenseRadius = 0, SpawnOnDetonate = "null", SpawnOnDeath = "null" }
 
 local CHARGE_TIME, FIRE_TIME, DASH_TIME = 1.5, 0.35, 0.22 -- cuanto manda la animacion sobre caminar
 local HOLD_ANGLE_TIME = 0.06
@@ -78,8 +97,15 @@ local errors = 0
 --   Equipped    armas de efectos ya preparadas          Lasting   { Weapon, Until, Blast } del llamado que esta usando
 local puppets = {}
 local failures = {}
+local loggedEquip, loggedFire = {}, {}
+local function TraceNative(seen, action, unit, weapon)
+    if not seen[weapon] then
+        seen[weapon] = true
+        HcoLog("Nativo " .. action .. " arma=" .. weapon .. " unidad=" .. unit .. " mapa=" .. tostring(GetMapName({})))
+    end
+end
 local myWeapon, myAspect, nextWeaponCheck = 0, 0, nil
-local recent = {} -- por arma de efecto, { Since, Count }
+local recent = {} -- por arma de efecto o impacto, { Since, Count }
 local lasting -- el llamado que estoy usando: { Weapon, Next }
 
 function Puppet.ResetStats()
@@ -115,6 +141,7 @@ end
 ------------------------------------------------------------------- Lo que hago yo
 
 local function Record(kind, args)
+    EnsureDynamicWeapons()
     local me, owner = CoopPlayers.GetHero(1), args.OwnerTable
     local number = NUMBER[args.name]
     if not number or not me or not owner or IsFriend(owner) or owner.ObjectId ~= me.ObjectId then
@@ -134,6 +161,7 @@ end
 
 -- Un arma que disparo una bendicion mia. Con muchos golpes a la vez se mandan solo los primeros.
 local function RecordEffect(args)
+    EnsureDynamicWeapons()
     local me, name = CoopPlayers.GetHero(1), args.Weapon
     if not EFFECTS[name] or not me or not me.ObjectId or args.Id ~= me.ObjectId then
         return
@@ -154,6 +182,46 @@ local function RecordEffect(args)
 end
 
 -- Mientras dura el llamado se repite el aviso: cuando deja de llegar, termino.
+local RELEASE_TRACKED = { ShieldThrow = true, ShieldThrowDash = true, BowWeapon = true, SpearWeaponSpin = true, SpearWeaponSpin2 = true, SpearWeaponSpin3 = true }
+local function RecordRelease(args)
+    EnsureDynamicWeapons()
+    local me, owner = CoopPlayers.GetHero(1), args.OwnerTable
+    local name = args.name
+    if not RELEASE_TRACKED[name] or not NUMBER[name] or not me or not owner or IsFriend(owner) or owner.ObjectId ~= me.ObjectId then
+        return
+    end
+    local at = GetLocation({ Id = me.ObjectId })
+    if at and at.X then
+        HcoAction(RELEASE, NUMBER[name], GetAngle({ Id = me.ObjectId }) or 0, tonumber(args.TargetX) or at.X, tonumber(args.TargetY) or at.Y)
+    end
+end
+
+local MAX_IMPACTS = 16
+local function RecordProjectileDeath(args)
+    EnsureDynamicWeapons()
+    local me = CoopPlayers.GetHero(1)
+    local name = args and args.name
+    local impact = name and impactByProjectile[name]
+    if not impact or not me or not me.ObjectId or not args.AttackerTable
+        or args.AttackerTable.ObjectId ~= me.ObjectId or IsFriend(args.AttackerTable) then
+        return
+    end
+    -- El escudo que coge el jugador sin la mejora no produce ninguna explosion.
+    if name == "ShieldThrow" and not (me.TraitDictionary and me.TraitDictionary.ShieldThrowCatchExplode) then
+        return
+    end
+    local now, burst = HcoTime(), recent[impact.Id]
+    if not burst or now - burst.Since > EFFECT_TIME then
+        burst = { Since = now, Count = 0 }
+        recent[impact.Id] = burst
+    end
+    burst.Count = burst.Count + 1
+    local x, y = tonumber(args.LocationX), tonumber(args.LocationY)
+    if burst.Count <= EFFECT_LIMIT and x and y then
+        HcoAction(PROJ_DEATH, impact.Id, GetAngle({ Id = me.ObjectId }) or 0, x, y)
+    end
+end
+
 local function KeepLasting(hero)
     local now = HcoTime()
     if not hero.SuperActive then
@@ -242,16 +310,18 @@ end
 local function Launch(puppet, friend, weapon, x, y, fromTarget, projectile)
     local unit = friend.ObjectId
     puppet.Equipped = puppet.Equipped or {}
+    if not unit or not HcoHasUnit(unit) or not FriendEffects.HasWeapon(weapon) then return end
     if not puppet.Equipped[weapon] then
         puppet.Equipped[weapon] = true
-        EquipWeapon({ Name = weapon, DestinationId = unit })
+        TraceNative(loggedEquip, "equipar", unit, weapon)
+        EquipWeapon({ Name = weapon, DestinationId = unit, LoadPackages = not (GameData.MissingPackages or {})[weapon] })
         if WeaponData[weapon] and WeaponData[weapon].Binks then
             PreLoadBinks({ Names = WeaponData[weapon].Binks })
         end
         FriendEffects.Apply(puppet.Changes, unit, weapon)
         MakeHarmless(unit, weapon)
     end
-    if projectile then
+    if projectile and type(projectile) == "string" and projectile ~= "" and projectile ~= "null" then
         SetWeaponProperty({ WeaponName = weapon, DestinationId = unit, Property = "Projectile", Value = projectile, ValueChangeType = "Absolute" })
         for _, change in ipairs(puppet.Changes and puppet.Changes.RushWeapon or {}) do
             if change.ProjectileProperty then
@@ -262,6 +332,7 @@ local function Launch(puppet, friend, weapon, x, y, fromTarget, projectile)
         MakeHarmless(unit, weapon)
     end
     Teleport({ Id = puppet.Aim, OffsetX = x, OffsetY = y })
+    TraceNative(loggedFire, "disparar", unit, weapon)
     FireWeaponFromUnit({ Weapon = weapon, Id = unit, DestinationId = puppet.Aim, FireFromTarget = fromTarget, AutoEquip = true })
     Puppet.Stats.Effects = Puppet.Stats.Effects + 1
 end
@@ -318,10 +389,12 @@ end
 -- Como EquipPlayerWeapon, pero sin marcar el arma como usada o desbloqueada en tu partida.
 local function Equip(friend, name)
     local unit = friend.ObjectId
-    EquipWeapon({ Name = name, DestinationId = unit, LoadPackages = not GameData.MissingPackages[name] })
+    local names = { name }
     for _, linked in ipairs(WeaponSets.HeroWeaponSets[name] or {}) do
-        EquipWeapon({ Name = linked, DestinationId = unit })
+        names[#names + 1] = linked
     end
+    TraceNative(loggedEquip, "equipar", unit, name)
+    EquipWeapon({ Names = names, DestinationId = unit, LoadPackages = not GameData.MissingPackages[name] })
     local remove = {}
     for _, other in ipairs(WeaponSets.HeroMeleeWeapons) do
         if other ~= name and friend.Weapons[other] then
@@ -418,8 +491,64 @@ local function SetAspect(friend, weapon, aspect)
 end
 
 -- Se crea un personaje nuevo en cada sala.
+local function ClearImpacts(puppet)
+    for _, entry in ipairs(puppet and puppet.Impacts or {}) do
+        Destroy({ Id = entry.Id })
+    end
+    if puppet then puppet.Impacts = nil end
+end
+
+local function RemoveImpact(puppet, key)
+    local entries = puppet.Impacts
+    for i = entries and #entries or 0, 1, -1 do
+        if entries[i].Key == key then
+            Destroy({ Id = entries[i].Id })
+            table.remove(entries, i)
+        end
+    end
+end
+
+local function PlayImpact(puppet, friend, impact, x, y, time, age)
+    if not puppet.Boons or not puppet.Aim or not friend.ObjectId or not HcoHasUnit(friend.ObjectId) or CurrentDeathAreaRoom then return end
+    if impact.Key then RemoveImpact(puppet, impact.Key) end
+    local entries = puppet.Impacts or {}
+    puppet.Impacts = entries
+    if #entries >= MAX_IMPACTS then
+        Destroy({ Id = table.remove(entries, 1).Id })
+    end
+    local id = SpawnObstacle({ Name = "BlankObstacle", Group = "FX_Standing_Top", DestinationId = friend.ObjectId })
+    if not id then return end
+    Teleport({ Id = id, OffsetX = x, OffsetY = y })
+    CreateAnimation({ Name = impact.Animation, DestinationId = id })
+    entries[#entries + 1] = { Id = id, Until = time + math.max(0.1, (impact.Duration or 1) - (age or 0)),
+        End = impact.End, Key = impact.Key }
+end
+
+local function AdvanceImpacts(puppet, time)
+    local entries = puppet.Impacts
+    if not entries then return end
+    for i = #entries, 1, -1 do
+        local entry = entries[i]
+        if entry.Until <= time then
+            if entry.End then
+                StopAnimation({ DestinationId = entry.Id, Name = "DionysusCloudBLoop", PreventChain = true })
+                CreateAnimation({ DestinationId = entry.Id, Name = entry.End })
+                entry.End, entry.Until = nil, time + 1
+            else
+                Destroy({ Id = entry.Id })
+                table.remove(entries, i)
+            end
+        end
+    end
+end
+
 function Puppet.Reset(number)
+    ClearImpacts(puppets[number])
     puppets[number] = nil
+end
+
+function Puppet.ClearImpacts(number)
+    ClearImpacts(puppets[number])
 end
 
 function Puppet.SetDashColor(number, color)
@@ -429,8 +558,11 @@ end
 -- boons: la lista de sus bendiciones, o nil si no se quieren ver sus efectos.
 function Puppet.Sync(number, friend, weapon, aspect, boons)
     local puppet, name = Of(number), WeaponSets.HeroMeleeWeapons[weapon]
-    if name and friend.Weapons and not friend.Weapons[name] then
+    local changedWeapon = name and friend.Weapons and (puppet.Weapon ~= name or not friend.Weapons[name])
+    if changedWeapon then
         Equip(friend, name)
+        puppet.Weapon = name
+        puppet.Shown = nil
         puppet.Ready = false
     end
     -- Aspecto 0: el amigo todavia no lo informo.
@@ -440,10 +572,10 @@ function Puppet.Sync(number, friend, weapon, aspect, boons)
         SetAspect(friend, name, aspect)
         puppet.Ready = false
     end
-    if puppet.Boons ~= boons and friend.Weapons then
+    if friend.Weapons and (puppet.Boons ~= boons or changedWeapon or (look and not puppet.Ready)) then
         puppet.Boons = boons
         local signature = FriendEffects.Signature(boons)
-        if signature ~= (puppet.Applied or "") then
+        if signature ~= (puppet.Applied or "") or (puppet.Applied and not puppet.Ready) then
             Safe(ShowBoons, puppet, friend, signature)
             puppet.Ready = false
         end
@@ -497,10 +629,11 @@ local function ShowLasting(puppet, friend, weapon, x, y, time)
     end
 end
 
-local function Perform(puppet, friend, kind, weapon, angle, time, x, y)
+local function Perform(puppet, friend, kind, weapon, angle, time, x, y, age)
     local unit = friend.ObjectId
+    local lag = math.min(math.max(age or 0, 0), 0.25)
     local function Busy(duration)
-        puppet.Busy = { Kind = kind, From = time, Until = time + duration, Angle = angle }
+        puppet.Busy = { Kind = kind, From = time, Until = time + math.max(0.05, duration - lag), Angle = angle }
     end
     if OWNER[weapon] and not friend.Weapons[OWNER[weapon]] then
         Puppet.Stats.Ignored = Puppet.Stats.Ignored + 1
@@ -523,6 +656,14 @@ local function Perform(puppet, friend, kind, weapon, angle, time, x, y)
         SetAnimation({ DestinationId = unit, Name = Value(unit, weapon, "ChargeCancelGraphic") or "ZagreusIdle" })
         return
     end
+    if kind == RELEASE then
+        StopSounds(puppet, friend)
+        if (weapon == "ShieldThrow" or weapon == "ShieldThrowDash") and ExpireProjectiles then
+            ExpireProjectiles({ WeaponName = weapon, Id = unit })
+        end
+        return
+    end
+
     SetAngle({ Id = unit, Angle = angle })
     if kind == CHARGE then
         Busy(CHARGE_TIME)
@@ -535,6 +676,9 @@ local function Perform(puppet, friend, kind, weapon, angle, time, x, y)
         Busy(DASH_TIME)
         Draw(puppet, friend, weapon, angle)
     elseif kind == FIRE then
+        if weapon == "SpearWeaponThrowReturn" or weapon == "SpearWeaponThrowInvisibleReturn" or weapon == "SpearRushWeapon" then
+            RemoveImpact(puppet, "spear")
+        end
         Busy(FIRE_TIME)
         if DASHES[weapon] or not puppet.Aim or (failures[weapon] or 0) >= 3 then
             Draw(puppet, friend, weapon, angle)
@@ -551,12 +695,16 @@ local function Perform(puppet, friend, kind, weapon, angle, time, x, y)
         local offset = CalcOffset(math.rad(angle), distance)
         Teleport({ Id = puppet.Aim, DestinationId = unit, OffsetX = offset.X, OffsetY = offset.Y })
         puppet.Pending = { Weapon = weapon, Angle = angle, Time = time }
-        FireWeaponFromUnit({ Weapon = weapon, Id = unit, DestinationId = puppet.Aim, ClearAllFireRequests = true })
+        if FriendEffects.HasWeapon(weapon) and HcoHasUnit(unit) then
+            TraceNative(loggedFire, "disparar", unit, weapon)
+            FireWeaponFromUnit({ Weapon = weapon, Id = unit, DestinationId = puppet.Aim, ClearAllFireRequests = true })
+        end
     end
 end
 
-function Puppet.Act(number, friend, time)
+function Puppet.Act(number, friend, time, onRoomObject)
     local puppet = Of(number)
+    AdvanceImpacts(puppet, time)
     -- Si el juego no quiso disparar esa arma, se muestra al menos la animacion.
     local late = puppet.Pending
     if late and time - late.Time > NATIVE_WAIT then
@@ -570,13 +718,20 @@ function Puppet.Act(number, friend, time)
     if puppet.Lasting and time > puppet.Lasting.Until then
         EndLasting(puppet, friend)
     end
+    EnsureDynamicWeapons()
     while true do
-        local kind, weapon, angle, x, y = HcoNextAction(number, friend.ObjectId)
+        local kind, weapon, angle, x, y, age = HcoNextAction(number, friend.ObjectId)
         if not kind then
             return
         end
-        if WEAPONS[weapon] then
-            Perform(puppet, friend, kind, WEAPONS[weapon], angle, time, x, y)
+        if kind == PROJ_DEATH then
+            if impactById[weapon] then
+                PlayImpact(puppet, friend, impactById[weapon], x, y, time, age)
+            end
+        elseif kind == 9 then
+            if onRoomObject then onRoomObject(weapon, x, y, age, angle) end
+        elseif WEAPONS[weapon] then
+            Perform(puppet, friend, kind, WEAPONS[weapon], angle, time, x, y, age)
         end
     end
 end
@@ -679,6 +834,12 @@ end
 function Puppet.Install()
     for name, kind in pairs({ OnWeaponCharging = CHARGE, OnWeaponFired = FIRE, OnWeaponChargeCanceled = CANCEL }) do
         _G[name] { function(event) Safe(Record, kind, event) end }
+    end
+    if OnWeaponTriggerRelease then
+        OnWeaponTriggerRelease { function(event) Safe(RecordRelease, event) end }
+    end
+    if OnProjectileDeath then
+        OnProjectileDeath { function(event) Safe(RecordProjectileDeath, event) end }
     end
     OnWeaponFired { function(event)
         if OwnedByFriend(event) then

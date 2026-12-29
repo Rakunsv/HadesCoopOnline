@@ -124,6 +124,8 @@ static class TestInstaller
         Check(copies.Length == 1 && File.ReadAllText(copies[0] + @"\otra\Profile2.sav") == "partida 2", "partidas copiadas");
 
         Text(At(s, Setup.Mod + "hco-config.txt"), "color = FF00AA"); Text(At(s, Setup.Mod + "hco.log"), "log");
+        Text(At(s, Setup.Mod + "hco-reconnect.txt"), "123 456");
+        Text(At(s, Setup.Mod + "hco-reconnect.txt.part"), "123");
         s.Install(Load(zip), program);
         Check(Directory.GetDirectories(s.Backups).Length == 1, "si las partidas no cambiaron no hace otra copia");
         Text(s.Saves + @"\Profile1.sav", "partida mas avanzada"); Thread.Sleep(1100);
@@ -131,6 +133,7 @@ static class TestInstaller
         Check(s.GetState().Version == new Version(7, 0, 1) && File.ReadAllText(At(s, Setup.Mod + "Menu.lua")) == "-- 7.0.1", "actualiza encima");
         Check(!File.Exists(At(s, Setup.Mod + "Look.lua")), "quita lo que la version nueva ya no trae");
         Check(File.ReadAllText(At(s, Setup.Mod + "hco-config.txt")) == "color = FF00AA", "conserva tu color");
+        Check(File.ReadAllText(At(s, Setup.Mod + "hco-reconnect.txt")) == "123 456", "conserva el identificador al reparar o actualizar");
         Check(Directory.GetDirectories(s.Backups).Length == 2, "si jugaste, copia las partidas otra vez");
 
         File.Delete(At(s, @"x64\HadesModCore.dll")); File.AppendAllText(At(s, Setup.Mod + "Online.lua"), "-- roto");
@@ -200,8 +203,16 @@ static class TestInstaller
         File.Delete(At(folder, @"x64\Hades.exe")); Check(Fails(folder.CheckFolder) == "Esa carpeta no es la de Hades", "avisa si la carpeta no es");
 
         // Hades abierto: un programa con ese nombre, en esa carpeta.
-        var open = Fake("abierto"); File.Copy(Path.Combine(Environment.SystemDirectory, "ping.exe"), At(open, @"x64\Hades.exe"), true); before = Snapshot(open.Hades);
-        var game = Process.Start(new ProcessStartInfo(At(open, @"x64\Hades.exe"), "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true });
+        var open = Fake("abierto");
+        var stub = Text(Path.Combine(root, "wait-only.cs"), "class Stub { static void Main() { System.Threading.Thread.Sleep(60000); } }");
+        var csc = Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "csc.exe");
+        using (var compiler = Process.Start(new ProcessStartInfo(csc, "/nologo /target:winexe /out:\"" + At(open, @"x64\Hades.exe") + "\" \"" + stub + "\"")
+            { UseShellExecute = false, CreateNoWindow = true })) {
+            compiler.WaitForExit();
+            if (compiler.ExitCode != 0) throw new InvalidOperationException("No compilo el Hades simulado");
+        }
+        before = Snapshot(open.Hades);
+        var game = Process.Start(new ProcessStartInfo(At(open, @"x64\Hades.exe")) { UseShellExecute = false, CreateNoWindow = true });
         try { Check(Fails(() => open.Install(Load(zip), program)) == "Hades está abierto" && Snapshot(open.Hades) == before, "no instala con Hades abierto"); }
         finally { game.Kill(); game.WaitForExit(); }
 
@@ -254,7 +265,8 @@ static class TestInstaller
     {
         var down = Path.Combine(root, "bajadas"); Directory.CreateDirectory(down);
         Text(down + @"\HadesCoopOnline-9.9.9.exe", "no soy un programa");
-        File.Copy(Path.Combine(Environment.SystemDirectory, "ping.exe"), down + @"\HadesCoopOnline-8.8.8.exe");
+        // An executable we built for the tests, not a renamed Windows binary.
+        File.Copy(System.Reflection.Assembly.GetExecutingAssembly().Location, down + @"\HadesCoopOnline-8.8.8.exe");
         Check(Update.InFolder(down) == null, "en Descargas ignora los que no son el mod");
         File.Copy(program, down + @"\HadesCoopOnline-0.0.1 (1).exe");
         var found = Update.InFolder(down);

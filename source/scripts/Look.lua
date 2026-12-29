@@ -15,15 +15,15 @@ local MIN_OPACITY, MAX_OPACITY, MIN_THICKNESS, MAX_THICKNESS = 0.25, 0.9, 1, 3
 -- Outline: mi personaje lleva contorno, en todos los PC. FriendOutline: en mi pantalla se ve el de mis amigos.
 -- FriendEffects: en mi pantalla se ven los efectos de sus bendiciones y mejoras cuando atacan.
 -- Dash: el mio se ve de mi color, en todos los PC. El segundo valor es como se guarda.
-local OPTIONS = { { "Outline", "contorno" }, { "FriendOutline", "contorno del amigo" }, { "Dash", "dash de color" },
-    { "FriendEffects", "efectos del amigo" } }
+local OPTIONS = { { "Outline", "contorno", true }, { "FriendOutline", "contorno del amigo", true }, { "Dash", "dash de color", true },
+    { "FriendEffects", "efectos del amigo", true }, { "SyncPact", "pacto del anfitrion", false } }
 -- Las mismas marcas que Session en protocol.h
 local OUTLINE_FLAG, DASH_FLAG = 1, 2
 
 local Look = {}
 
 local chosen -- { rojo, verde, azul } o nil si no elegi
-local options = { Outline = true, FriendOutline = true, Dash = true, FriendEffects = true }
+local options = { Outline = true, FriendOutline = true, Dash = true, FriendEffects = true, SyncPact = false }
 local level = 0.5 -- la intensidad de los contornos que veo en mi pantalla, el mio y los de mis amigos
 local order = 0
 local outlined = {} -- por jugador: que contorno tiene puesto ahora
@@ -42,7 +42,8 @@ function Look.Load()
     local r, g, b = string.match(text, "\ncolor%s*=%s*#?(%x%x)(%x%x)(%x%x)")
     chosen = r and { tonumber(r, 16), tonumber(g, 16), tonumber(b, 16) } or nil
     for _, option in ipairs(OPTIONS) do
-        options[option[1]] = string.match(text, "\n" .. option[2] .. "%s*=%s*(%a+)") ~= "no"
+        local value = string.match(text, "\n" .. option[2] .. "%s*=%s*(%a+)")
+        options[option[1]] = option[3] and (value ~= "no") or (value == "si")
     end
     level = math.min(100, tonumber(string.match(text, "\nintensidad del contorno%s*=%s*(%d+)")) or 50) / 100
     -- Al cargar una partida, el mod base pinta el contorno antes de que yo pueda: que no ponga el suyo.

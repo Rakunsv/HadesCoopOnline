@@ -15,6 +15,7 @@ struct FakeSteam {
     int (*Members)(uint64_t) = nullptr;
     void (*AcceptInvite)(uint64_t, uint64_t) = nullptr;
     void (*RunCallbacks)() = nullptr;
+    void (*Restart)(uint64_t) = nullptr;
 
     bool Load(const char *path) {
         dll = LoadLibraryA(path);
@@ -26,7 +27,7 @@ struct FakeSteam {
         };
         return get(SetUser, "FakeSetUser") && get(LastLobby, "FakeLastLobby") && get(Invites, "FakeInvites") && get(Net, "FakeNet") &&
                get(MessagesAlive, "FakeMessagesAlive") && get(Members, "FakeMembers") &&
-               get(AcceptInvite, "FakeAcceptInvite") && get(RunCallbacks, "FakeRunCallbacks");
+               get(AcceptInvite, "FakeAcceptInvite") && get(RunCallbacks, "FakeRunCallbacks") && get(Restart, "FakeRestart");
     }
 };
 

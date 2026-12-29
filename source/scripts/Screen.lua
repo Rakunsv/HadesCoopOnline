@@ -32,6 +32,8 @@ function Screen.Text(name, text, args)
         return
     end
     local color = args.Color or { 255, 255, 255, 255 }
+    local font = GetLanguage and GetLanguage({}) == "ko" and "Default" or args.Font or "AlegreyaSansSCBold"
+    if texts[name] and texts[name].Font ~= font then Remove(texts, name) end
     local current, look = texts[name], Key(color)
     if current and current.Text == text and current.Look == look then
         return
@@ -43,12 +45,12 @@ function Screen.Text(name, text, args)
         current = { Id = CreateScreenObstacle({ Name = "BlankObstacle", Group = GROUP, X = args.X, Y = args.Y }) }
         texts[name] = current
         CreateTextBox({
-            Id = current.Id, Text = text, FontSize = args.Size or 22, Font = args.Font or "AlegreyaSansSCBold", Color = color,
+            Id = current.Id, Text = text, FontSize = args.Size or 22, Font = font, Color = color,
             Justification = args.Align or "Left", OutlineThickness = 2, OutlineColor = { 0, 0, 0, 1 },
             ShadowColor = { 0, 0, 0, 240 }, ShadowOffset = { 0, 2 }, ShadowBlur = 0,
         })
     end
-    current.Text, current.Look = text, look
+    current.Text, current.Look, current.Font = text, look, font
 end
 
 -- X, Y: el centro

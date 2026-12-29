@@ -14,6 +14,7 @@ static FoeSnapshot MakeFoes(uint32_t seq, uint16_t topId, std::initializer_list<
         f.health = 50, f.maxHealth = 80, f.buffer = 7, f.ack = 3.5f, f.stage = 4, f.target = kMaxFriends + 1, f.encounter = 1;
         f.flags = Foe::kAllFlags, f.decision = 200, f.attacks = 255, f.moves = 7, f.hops = 3, f.weapon = 11;
         f.attackWeapon = 0xDEADBEEF, f.point = 1234567;
+        f.statusMask = 0x0013, f.statusStacks = 0x0043, f.stunMs = 450;
     }
     return s;
 }
@@ -70,6 +71,7 @@ static void TestFoes() {
     CHECK(f.target == kMaxFriends + 1 && f.encounter == 1 && std::fabs(f.angle - 90) < 0.01f);
     CHECK(f.flags == Foe::kAllFlags && f.decision == 200 && f.attacks == 255 && f.moves == 7 && f.hops == 3);
     CHECK(f.weapon == 11 && f.attackWeapon == 0xDEADBEEF && f.point == 1234567);
+    CHECK(f.statusMask == 0x0013 && f.statusStacks == 0x0043 && f.stunMs == 450);
     CHECK(!Decode(b, size - 1, out) && !Decode(b, 0, out) && !Decode(nullptr, size, out));
 
     uint8_t c[kMaxFoesSize];
@@ -86,6 +88,8 @@ static void TestFoes() {
     CHECK(rejects([](FoeSnapshot &x) { x.flags = 0x100; }));
     CHECK(rejects([](FoeSnapshot &x) { x.foes[0].target = kMaxFriends + 2; }));
     CHECK(rejects([](FoeSnapshot &x) { x.foes[0].flags = Foe::kAllFlags + 1; }));
+    CHECK(rejects([](FoeSnapshot &x) { x.foes[0].statusMask = kAllStatusMask + 1; }));
+    CHECK(rejects([](FoeSnapshot &x) { x.foes[0].stunMs = kMaxStunMs + 1; }));
 
     // Lo que se recuerda: uno muerto se olvida, y un mensaje atrasado no lo revive.
     FoeStore store;
@@ -97,20 +101,28 @@ static void TestFoes() {
 
     HitList l;
     l.seq = 1, l.place = 77, l.depth = 3, l.count = 2;
-    l.hits[0].id = 3, l.hits[0].total = 10, l.hits[1].id = 9, l.hits[1].total = 4, l.hits[1].flags = 3, l.hits[1].x = 6;
+    l.hits[0].id = 3, l.hits[0].total = 10, l.hits[0].flags = 4, l.hits[0].statusMask = 0x0003, l.hits[0].statusStacks = 0x0043, l.hits[0].stunMs = 350, l.hits[0].statusSeq = 2;
+    l.hits[1].id = 9, l.hits[1].total = 4, l.hits[1].flags = 3, l.hits[1].x = 6;
     uint8_t h[kMaxHitsSize];
     HitList got;
     const size_t hitSize = Encode(l, h);
     CHECK(kMaxHitsSize <= 1200 && Decode(h, hitSize, got) && got.count == 2 && got.hits[1].total == 4 && got.hits[1].x == 6 && got.hits[1].flags == 3);
-    l.hits[1].flags = 4;
+    CHECK(got.hits[0].statusMask == 0x0003 && got.hits[0].statusStacks == 0x0043 && got.hits[0].stunMs == 350 && got.hits[0].statusSeq == 2);
+    l.hits[1].flags = 8;
     CHECK(Encode(l, h) == 0);
     l.hits[1].flags = 3;
+    l.hits[0].statusMask = kAllStatusMask + 1;
+    CHECK(Encode(l, h) == 0);
+    l.hits[0].statusMask = 0x0003;
+    l.hits[0].stunMs = kMaxStunMs + 1;
+    CHECK(Encode(l, h) == 0);
+    l.hits[0].stunMs = 350;
     CHECK(Encode(l, h) == hitSize);
     CHECK(!Decode(h, hitSize - 1, got) && !Decode(b, size, got)); // cortado, o de otro tipo
     HitStore hits;
     CHECK(hits.Push(l, 0) && !hits.Push(l, 0));
-    l.seq = 2, l.hits[0].total = 6; // un total nunca baja
-    CHECK(hits.Push(l, 1) && hits.Next(77, 3, 0)->hit.total == 10 && hits.Next(77, 3, 3)->hit.id == 9 && !hits.Next(77, 4, 0));
+    l.seq = 2, l.hits[0].total = 6, l.hits[0].statusSeq = 1, l.hits[0].statusMask = 0; // un total nunca baja, un estado viejo no pisa uno nuevo
+    CHECK(hits.Push(l, 1) && hits.Next(77, 3, 0)->hit.total == 10 && hits.Find(77, 3, 3)->hit.statusMask == 0x0003 && hits.Next(77, 3, 3)->hit.id == 9 && !hits.Next(77, 4, 0));
     l.hits[0].total = -1;
     CHECK(Encode(l, h) == 0);
 

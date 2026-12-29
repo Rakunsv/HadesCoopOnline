@@ -8,6 +8,9 @@
 #include "protocol.h"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <random>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -48,7 +51,7 @@ class SteamNet {
     using Lookup = void *(*)(const char *name);
     using LogFn = void (*)(const char *text);
 
-    static constexpr const char *kLobbyVersion = "9"; // cambia si cambia el formato de los mensajes
+    static constexpr const char *kLobbyVersion = "12"; // cambia si cambia el formato de los mensajes
 
     // Se puede llamar varias veces; false si el juego no es la version de Steam.
     bool Init(Lookup lookup, LogFn log) {
@@ -109,6 +112,9 @@ class SteamNet {
         if (void *utils = m_api.NetUtils())
             m_api.InitRelay(utils);
         m_me = m_api.GetSteamID(m_api.User());
+        std::random_device random;
+        m_random.seed(static_cast<uint64_t>(random()) << 32 ^ random() ^ m_me ^
+                      static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()));
         m_ready = true;
         Log("Steam listo");
         return true;
@@ -192,7 +198,8 @@ class SteamNet {
                 continue;
             // Cada uno conserva su lugar mientras esta en la sala: su numero no cambia porque salga otro.
             Peer &p = *std::find_if(std::begin(m_peers), std::end(m_peers), [](const Peer &q) { return q.id == 0; });
-            p.id = others[i], p.lastReceive = -1, p.epoch = ++m_epoch;
+            p.id = others[i], p.epoch = ++m_epoch;
+            p.token = Token();
             entered = true;
         }
         if (left && count == 0 && !m_host) {
@@ -219,6 +226,12 @@ class SteamNet {
             p.order = order(p.id);
             const Identity id = MakeIdentity(p.id);
             m_api.Accept(m_api.Messages(), &id);
+            if (p.lastReceive >= 0 && nowMs - p.lastReceive >= kSilenceMs) {
+                p.token = Token();
+                p.remote = 0;
+                p.lastReceive = -1;
+                p.epoch = ++m_epoch;
+            }
             p.alive = p.lastReceive >= 0 && nowMs - p.lastReceive < kSilenceMs;
             alive = alive || p.alive;
         }
@@ -244,7 +257,14 @@ class SteamNet {
         if (!messages)
             return false;
         const Identity id = MakeIdentity(m_peers[peer].id);
-        return m_api.Send(messages, &id, data, static_cast<uint32_t>(size), kUnreliableNoNagle, kChannel) == 1;
+        Peer &p = m_peers[peer];
+        if (!data || !size || size > kSteamPayloadMax)
+            return false;
+        if (!p.remote) {
+            SendEnvelope(messages, id, p, nullptr, 0);
+            return false;
+        }
+        return SendEnvelope(messages, id, p, data, size);
     }
 
     // handler(amigo, datos, tamano). Solo se entrega lo que mandan los que estan en la sala.
@@ -257,9 +277,11 @@ class SteamNet {
             return;
         uint8_t *batch[16];
         for (int round = 0; round < 8; ++round) {
-            const int n = m_api.Receive(messages, kChannel, batch, 16);
+            const int n = std::clamp(m_api.Receive(messages, kChannel, batch, 16), 0, 16);
             for (int i = 0; i < n; ++i) {
                 const uint8_t *m = batch[i];
+                if (!m)
+                    continue;
                 const auto *data = Read<const uint8_t *>(m);
                 const int size = Read<int>(m + 8);
                 const bool isSteamUser = Read<int>(m + 16) == kIdentitySteamID;
@@ -267,9 +289,37 @@ class SteamNet {
                 int peer = 0;
                 while (peer < kMaxFriends && m_peers[peer].id != from)
                     ++peer;
-                if (isSteamUser && from && peer < kMaxFriends && data && size > 0) {
-                    m_peers[peer].lastReceive = nowMs;
-                    handler(peer, data, static_cast<size_t>(size));
+                if (isSteamUser && from && peer < kMaxFriends && data &&
+                    size >= static_cast<int>(kSteamHeaderSize) && size <= static_cast<int>(kSteamHeaderSize + kSteamPayloadMax) &&
+                    Read<uint32_t>(data) == kMagic && data[4] == kProtocolVersion &&
+                    data[5] == 0 && data[6] == 0 && data[7] == 0) {
+                    Peer &p = m_peers[peer];
+                    const uint64_t sender = Read<uint64_t>(data + 8), target = Read<uint64_t>(data + 16);
+                    if (sender && size == static_cast<int>(kSteamHeaderSize)) {
+                        if (target == p.token && sender != p.remote &&
+                            std::find(p.retired.begin(), p.retired.end(), sender) == p.retired.end()) {
+                            if (p.remote) {
+                                p.retired[p.retireNext++ % p.retired.size()] = p.remote;
+                                p.epoch = ++m_epoch;
+                                p.lastReceive = -1;
+                                p.alive = false;
+                            }
+                            p.remote = sender;
+                            SendEnvelope(messages, MakeIdentity(from), p, nullptr, 0, sender);
+                        }
+                        // Un saludo nunca entrega datos de juego.
+                        if (target == 0)
+                            SendEnvelope(messages, MakeIdentity(from), p, nullptr, 0, sender);
+                    } else if (sender && sender == p.remote && target == p.token) {
+                        p.lastReceive = nowMs;
+                        p.alive = true;
+                        if (m_state == NetState::Linking || m_state == NetState::Waiting)
+                            SetState(NetState::Connected, "Conectado");
+                        handler(peer, data + kSteamHeaderSize, static_cast<size_t>(size) - kSteamHeaderSize);
+                    } else if (sender) {
+                        // La respuesta por si sola no autoriza este paquete. Pide un saludo con mi token.
+                        SendEnvelope(messages, MakeIdentity(from), p, nullptr, 0);
+                    }
                 } else {
                     ++m_strangers;
                 }
@@ -319,6 +369,13 @@ class SteamNet {
     uint32_t PeerEpoch(int peer) {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_peers[peer].epoch;
+    }
+
+    uint32_t EpochDuringReceive(int peer) const { return m_peers[peer].epoch; } // Receive mantiene el mutex
+
+    uint64_t Lobby() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_lobby;
     }
 
     uint32_t Strangers() const { return m_strangers; }
@@ -410,6 +467,9 @@ class SteamNet {
         uint32_t epoch = 0;
         int order = 0;
         bool alive = false;
+        uint64_t token = 0, remote = 0;
+        std::array<uint64_t, 8> retired{};
+        unsigned retireNext = 0;
     };
 
     template <typename T> static T Read(const uint8_t *p) {
@@ -424,6 +484,24 @@ class SteamNet {
         id.size = 8;
         id.steamId = user;
         return id;
+    }
+
+    uint64_t Token() {
+        uint64_t token;
+        do { token = m_random(); } while (!token);
+        return token;
+    }
+
+    bool SendEnvelope(void *messages, const Identity &id, const Peer &p, const void *data, size_t size, uint64_t reply = 0) {
+        uint8_t packet[kSteamHeaderSize + kSteamPayloadMax]{};
+        std::memcpy(packet, &kMagic, 4);
+        packet[4] = kProtocolVersion;
+        std::memcpy(packet + 8, &p.token, 8);
+        // Solo una respuesta a un saludo sin destino lleva un destinatario.
+        std::memcpy(packet + 16, reply ? &reply : data ? &p.remote : &reply, 8);
+        if (size)
+            std::memcpy(packet + kSteamHeaderSize, data, size);
+        return m_api.Send(messages, &id, packet, static_cast<uint32_t>(kSteamHeaderSize + size), kUnreliableNoNagle, kChannel) == 1;
     }
 
     void Register(Callback &cb, int id, int bytes, void (*handler)(SteamNet *, const uint8_t *)) {
@@ -559,6 +637,7 @@ class SteamNet {
     // m_deadline: 0 sin plazo, negativo todavia sin empezar a contar
     double m_deadline = 0, m_nextCheck = 0;
     uint32_t m_strangers = 0, m_epoch = 0;
+    std::mt19937_64 m_random;
     bool m_unsupported = false;
 };
 

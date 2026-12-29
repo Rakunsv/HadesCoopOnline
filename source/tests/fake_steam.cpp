@@ -70,6 +70,12 @@ API void FakeNet(int delay, int jitter, int loss) { g_delay = delay, g_jitter = 
 API int FakeInvites() { return g_invites; }
 API int FakeMessagesAlive() { return g_messagesAlive; }
 API int FakeMembers(uint64_t lobby) { return g_lobbies.count(lobby) ? static_cast<int>(g_lobbies[lobby].members.size()) : 0; }
+API void FakeRestart(uint64_t user) {
+    const std::lock_guard<std::mutex> lock(g_messages);
+    g_users[user].callbacks.clear();
+    g_users[user].pending.clear();
+    // Se conserva el buzon para que la prueba incluya paquetes de antes del reinicio.
+}
 API void FakeAcceptInvite(uint64_t user, uint64_t lobby) {
     Pending p{333, std::vector<uint8_t>(16)};
     Put(p.data, 0, lobby);

@@ -111,11 +111,7 @@ private:
         return std::memcmp(name, "KB2", 3) == 0 && s_sizes.count(size + 8) != 0;
     }
 
-    static std::shared_ptr<Changes> Find(Bink *bink) {
-        const std::lock_guard<std::mutex> lock(s_lock);
-        const auto it = s_heroes.find(bink);
-        return it == s_heroes.end() ? nullptr : it->second;
-    }
+
 
     static void Restore(Changes &changes) {
         for (const auto &[at, value] : changes)
@@ -136,32 +132,34 @@ private:
     }
 
     static void __stdcall Close(Bink *bink) {
-        {
-            const std::lock_guard<std::mutex> lock(s_lock);
-            s_heroes.erase(bink);
-        }
+        const std::lock_guard<std::mutex> lock(s_lock);
+        s_heroes.erase(bink);
         s_close(bink);
     }
 
     static void __stdcall Goto(Bink *bink, uint32_t frame, int32_t flags) {
-        if (const auto changes = Find(bink))
-            Restore(*changes);
+        const std::lock_guard<std::mutex> lock(s_lock);
+        const auto it = s_heroes.find(bink);
+        if (it != s_heroes.end())
+            Restore(*it->second);
         s_goto(bink, frame, flags);
     }
 
     static int32_t __stdcall DoFrame(Bink *bink) {
-        const auto changes = Find(bink);
-        if (changes)
-            Restore(*changes);
+        const std::lock_guard<std::mutex> lock(s_lock);
+        const auto it = s_heroes.find(bink);
+        if (it != s_heroes.end())
+            Restore(*it->second);
         const int32_t result = s_doFrame(bink);
-        if (changes && on)
-            Fade(*bink, *changes);
+        if (it != s_heroes.end() && on)
+            Fade(*bink, *it->second);
         return result;
     }
 
     static void Fade(const Bink &bink, Changes &changes) {
         const Buffers *all = bink.buffers;
-        if (!all || all->frame >= 3 || uint64_t(bink.width) * bink.height > kLargest || bink.width > all->width || bink.height > all->height)
+        if (!all || !bink.width || !bink.height || all->total < 1 || all->total > 3 ||
+            all->frame >= static_cast<uint32_t>(all->total) || uint64_t(bink.width) * bink.height > kLargest || bink.width > all->width || bink.height > all->height)
             return;
         const Plane &y = all->frames[all->frame].y, &a = all->frames[all->frame].a;
         if (!y.buffer || !a.buffer || y.pitch < bink.width || a.pitch < bink.width)

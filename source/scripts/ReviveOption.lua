@@ -6,7 +6,7 @@
 local SameRoom = ModRequire "SameRoom.lua"
 local T = ModRequire "Texts.lua"
 
-local X, Y = 960, 1016 -- debajo de las tres mejoras y del boton de cambiar opciones
+local Y = 1016 -- debajo de las tres mejoras y del boton de cambiar opciones
 local BUTTON, NOTE = "HcoRevive", "HcoReviveNote"
 
 local ReviveOption = {}
@@ -26,12 +26,16 @@ local function Remove(components)
 end
 
 local function Add(components, lootData, friend)
+    local X = ScreenCenterX - 5 -- el mismo eje de seleccion que las bendiciones
     local button = CreateScreenComponent({ Name = "ButtonGhostAdminItem", Group = "Combat_Menu", Scale = 1, X = X, Y = Y })
     components[BUTTON] = button
+    SetInteractProperty({ DestinationId = button.Id, Property = "FreeFormSelectable", Value = true })
+    SetInteractProperty({ DestinationId = button.Id, Property = "FreeFormSelectOffsetX", Value = 0 })
+    SetInteractProperty({ DestinationId = button.Id, Property = "FreeFormSelectInputMultiplierX", Value = 1 })
     button.OnPressedFunctionName = "HcoReviveFriend"
     button.UpgradeName, button.LootData, button.Friend = lootData.Name, lootData, friend
     local style = {
-        FontSize = 26, Font = "AlegreyaSansSCBold", ShadowBlur = 0, ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 },
+        FontSize = 26, Font = GetLanguage and GetLanguage({}) == "ko" and "Default" or "AlegreyaSansSCBold", ShadowBlur = 0, ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 },
         OutlineThickness = 2, OutlineColor = { 0, 0, 0, 1 },
     }
     components[NOTE] = CreateScreenComponent({ Name = "BlankObstacle", Group = "Combat_Menu", Scale = 1, X = X, Y = Y })
@@ -44,7 +48,7 @@ end
 -- El juego la busca por su nombre cuando se pulsa el boton.
 function HcoReviveFriend(screen, button)
     local friend = SameRoom.DeadFriend()
-    if friend ~= button.Friend then
+    if not friend or friend ~= button.Friend then
         -- Lo revivio otro, o termino, mientras el menu estaba abierto.
         Remove(screen.Components)
         if friend then
@@ -69,7 +73,14 @@ function HcoReviveFriend(screen, button)
 end
 
 function ReviveOption.Install()
-    local create, destroy = CreateBoonLootButtons, DestroyBoonLootButtons
+    local create, destroy, close = CreateBoonLootButtons, DestroyBoonLootButtons, CloseUpgradeChoiceScreen
+    CloseUpgradeChoiceScreen = function(screen, button, ...)
+        local revive = screen.Components[BUTTON]
+        if revive and revive ~= button then
+            UseableOff({ Ids = { revive.Id }, ForceHighlightOff = true })
+        end
+        return close(screen, button, ...)
+    end
     CreateBoonLootButtons = function(lootData, ...)
         create(lootData, ...)
         local screen = ScreenAnchors.ChoiceScreen

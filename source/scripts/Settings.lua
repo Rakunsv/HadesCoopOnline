@@ -233,6 +233,7 @@ local function BuildToggles(window)
         end,
     })
     Toggle(window, "efectos", one and T("Efectos de %s", one) or T("Efectos de mis amigos"), "FriendEffects", 1, 3)
+    Toggle(window, "pacto", T("Pacto del anfitrión"), "SyncPact", 2, 3)
 end
 
 -- Lo de la conexion cambia con el menu abierto: por ejemplo, al entrar mi amigo.

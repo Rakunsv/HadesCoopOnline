@@ -210,8 +210,11 @@ class MainMenu {
     static void OnLanguage(void *menu) {
         MainMenu &self = *instance_;
         self.engine_.MainMenu_OnLanguageChanged(menu); // vuelve a poner los textos del juego
-        if (Has(menu, self.button_))
+        if (Has(menu, self.button_)) {
+            const Text font("Credits_AlegreyaSansSCExtraBold");
+            self.engine_.Button_SetFont(self.button_, &font);
             self.engine_.Button_SetText(self.button_, self.buttonText_.c_str());
+        }
         if (Has(menu, self.corner_))
             self.engine_.TextBox_SetText(self.corner_, self.cornerText_.c_str());
     }

@@ -14,13 +14,29 @@ local RunEx = ModRequire "../TN_CoopMod/RunEx.lua"
 local OwnRun = ModRequire "OwnRun.lua"
 local Extras = ModRequire "Extras.lua"
 local Friends = ModRequire "Friends.lua"
+local Look = ModRequire "Look.lua"
 local SharedEnemies = ModRequire "SharedEnemies.lua"
 local T = ModRequire "Texts.lua"
 local Window = ModRequire "Window.lua"
 
 -- Las mismas marcas que Session en protocol.h
 local READY, LEAVING, NEXT_FLIP, EXIT_LEFT, EXIT_RIGHT, FLIPPED = 2, 4, 8, 16, 32, 64
-local OWNER, FIGHTING, DEAD, HOME = 128, 256, 512, 1024
+local OWNER, FIGHTING, DEAD, HOME, CHALLENGE = 128, 256, 512, 1024, 2048
+local PACT_VALID = 262144
+local PACT_FIELDS = {
+    { Name = "BossDifficultyShrineUpgrade", Mul = 1, Max = 4, Mod = 8 },
+    { Name = "EnemySpeedShrineUpgrade", Mul = 8, Max = 2, Mod = 4 },
+    { Name = "EnemyEliteShrineUpgrade", Mul = 32, Max = 2, Mod = 4 },
+    { Name = "MinibossCountShrineUpgrade", Mul = 128, Max = 1, Mod = 4 },
+    { Name = "EnemyShieldShrineUpgrade", Mul = 512, Max = 2, Mod = 4 },
+    { Name = "EnemyHealthShrineUpgrade", Mul = 2048, Max = 2, Mod = 4 },
+    { Name = "EnemyDamageShrineUpgrade", Mul = 8192, Max = 5, Mod = 8 },
+    { Name = "EnemyCountShrineUpgrade", Mul = 65536, Max = 3, Mod = 4 },
+}
+local PACT_BY_NAME = {}
+for _, field in ipairs(PACT_FIELDS) do
+    PACT_BY_NAME[field.Name] = field
+end
 
 local HADES, CHARON = "D_Boss01", "CharonFight01"
 local SHOPS = { A_Shop01 = true, B_Shop01 = true, C_Shop01 = true }
@@ -38,6 +54,9 @@ local start -- { From, Since, Going }: use la salida de la casa; Going: ya empie
 local notice -- texto grande para el jugador, o nil
 local revives = {} -- por numero de jugador: cuantas veces lo revivi
 local watched -- el amigo al que miro si estoy muerto
+local hostPact, pactHost -- niveles de Pacto del anfitrion mientras estoy en una fuga, sin tocar mi partida guardada
+local meetup, lastHost, attemptedMeetup, missedHost, hadParty
+local presentingUntil = 0 -- animacion de bendicion en curso: no salir hasta que termine
 
 local function HasFlag(flags, flag)
     return math.floor(flags / flag) % 2 == 1
@@ -79,7 +98,7 @@ end
 -- El final de la historia es de cada uno: ahi no se espera ni se sigue a nadie.
 local function IsEnding(name)
     local data = RoomData[name]
-    return data ~= nil and (data.RoomSetName == "Surface" or name == "Return01")
+    return data ~= nil and (data.RoomSetName == "Surface" or name == "E_Intro" or name == "E_Story01" or name == "Return01")
 end
 
 local function IsShared(room)
@@ -88,11 +107,48 @@ end
 
 ------------------------------------------------------------------- Lo que saben los demas de mi
 
+local function PackMyPact()
+    local reader = original.GetNumMetaUpgrades or GetNumMetaUpgrades
+    if not reader then
+        return 0
+    end
+    local value = PACT_VALID
+    for _, field in ipairs(PACT_FIELDS) do
+        local level = math.max(0, math.min(field.Max, math.floor(tonumber(reader(field.Name)) or 0)))
+        value = value + level * field.Mul
+    end
+    return value
+end
+
+local function UnpackPact(value)
+    if not value or math.floor(value / PACT_VALID) % 2 ~= 1 then
+        return nil
+    end
+    local out = {}
+    for _, field in ipairs(PACT_FIELDS) do
+        out[field.Name] = math.min(field.Max, math.floor(value / field.Mul) % field.Mod)
+    end
+    return out
+end
+
+local function RefreshHostPact()
+    if stopped or not Friends.Any() or not MyRoom() or OwnRun.Spectating or Friends.MyOrder == 0 or not Look.Has("SyncPact") then
+        hostPact, pactHost = nil, nil
+        return
+    end
+    pactHost = Friends.Best(function(friend)
+        local peer = friend.Peer
+        return friend.Order == 0 and friend.Connected and peer and peer.InRun and not peer.Dead and not peer.Silent and peer.Pact
+    end)
+    hostPact = pactHost and UnpackPact(pactHost.Peer.Pact) or nil
+end
+
 local function SendVitals(room)
     local me = CoopPlayers.GetHero(1)
     local encounter = leaving and leaving.Room.Encounter or room and room.Encounter
     HcoVitals(OwnRun.Spectating and 0 or me.Health or 0, me.MaxHealth or 0, TableLength(me.LastStands or {}),
         SharedEnemies.MySeed(), encounter and encounter.Name or "", Extras.Of(leaving and leaving.Room or room))
+    HcoPact(PackMyPact())
 end
 
 local function SendSession(room)
@@ -102,8 +158,9 @@ local function SendSession(room)
         return
     end
     local flags, nextRoom = room.Flipped and FLIPPED or 0, ""
+    local challengeActive = room.StartedChallengeEncounter and room.ChallengeEncounter and not room.ChallengeEncounter.Completed
     flags = flags + (SharedEnemies.IsOwner() and OWNER or 0) + (SharedEnemies.IsFighting() and FIGHTING or 0)
-        + (OwnRun.Spectating and DEAD or 0)
+        + (OwnRun.Spectating and DEAD or 0) + (challengeActive and CHALLENGE or 0)
     if leaving then
         nextRoom = leaving.Room.Name
         flags = flags + LEAVING + (leaving.Flip and NEXT_FLIP or 0)
@@ -129,12 +186,16 @@ local function ReadPeer(number)
         NextFlip = HasFlag(flags, NEXT_FLIP), Silent = age > SILENCE * 1000,
         Exit = HasFlag(flags, EXIT_LEFT) and "Left" or HasFlag(flags, EXIT_RIGHT) and "Right" or nil,
         Owner = HasFlag(flags, OWNER), Fighting = HasFlag(flags, FIGHTING), Dead = HasFlag(flags, DEAD),
-        Home = HasFlag(flags, HOME),
+        Home = HasFlag(flags, HOME), Challenge = HasFlag(flags, CHALLENGE),
     }
     local health, maxHealth, lastStands, revivesDone, _, encounter, extras = HcoPeerVitals(number)
     if health then
         peer.Health, peer.MaxHealth, peer.LastStands, peer.Revives = health, maxHealth, lastStands, revivesDone
         peer.Fight, peer.Extras = EncounterName(encounter), extras
+    end
+    local pact = HcoPeerPact(number)
+    if pact then
+        peer.Pact = pact
     end
     return peer
 end
@@ -221,6 +282,11 @@ local function ChooseFight(room, wanted)
     if room.ChosenRewardType == "Devotion" then
         wanted = nil
     end
+    -- El 10mo escape (BossHadesPeaceful) depende de la historia de cada partida: nunca se impone ni se pisa.
+    if room.Name == HADES and (wanted == "BossHadesPeaceful"
+        or (EncounterData.BossHadesPeaceful and IsEncounterEligible(CurrentRun, room, EncounterData.BossHadesPeaceful))) then
+        wanted = nil
+    end
     if wanted and Contains(legal, wanted) and not (room.Encounter and room.Encounter.Name == wanted) then
         UseEncounter(room, wanted)
     end
@@ -244,7 +310,7 @@ end
 
 -- Una de las dos puertas es una tienda y la otra no: cada uno va a la suya.
 local function Splits(mine, theirs)
-    return theirs ~= nil and SHOPS[mine] ~= SHOPS[theirs]
+    return theirs ~= nil and (SHOPS[mine] ~= SHOPS[theirs] or not Extras.RoomUnlocked(RoomData[theirs]))
 end
 
 -- Quien elige la sala: siempre da lo mismo en todos los PC.
@@ -306,6 +372,9 @@ local function CatchUp(ahead, depth, mine)
         return nil
     end
     local plan = ToRoomOf(Leader(same[1] and same or there).Peer)
+    if plan.Name and not Extras.RoomUnlocked(RoomData[plan.Name]) then
+        return { Depth = plan.Depth }
+    end
     if not plan.Name then
         plan.Depth = depth + 1
     end
@@ -316,6 +385,9 @@ end
 -- Plan: Name = sala (nil: la de mi puerta), Depth = altura a la que llego; Flip, Exit, Fight y Extras si ya estan decididos.
 local function Decide(room, door)
     local depth, mine = Depth(room), door.Room.Name
+    if IsEnding(mine) then
+        return { Depth = depth + 1 }
+    end
     for _, friend in ipairs(Friends.All()) do
         if not friend.Peer then
             return nil, T("Conectando con %s", friend.Name)
@@ -361,6 +433,9 @@ end
 
 -- En un menu, un dialogo o una animacion no se puede sacar al personaje de la sala.
 local function CanLeaveNow()
+    if HcoTime() < presentingUntil then
+        return false
+    end
     if Window.IsOpen() then
         Window.Dismiss() -- los nuestros no hacen falta cerrarlos a mano
     end
@@ -393,6 +468,9 @@ end
 
 local function Go(door, plan)
     local mine = door.Room
+    if plan.Name and not Extras.RoomUnlocked(RoomData[plan.Name]) then
+        plan = { Depth = plan.Depth }
+    end
     if plan.Name and plan.Name ~= mine.Name then
         local ok, result = pcall(BuildRoom, plan.Name, mine)
         if ok then
@@ -473,7 +551,8 @@ local function FollowFriend(room)
     elseif peer.Depth == depth and peer.Leaving then
         plan = ToNextOf(peer)
     end
-    if not plan or not plan.Name or plan.Name == CHARON or IsEnding(plan.Name) or not CanLeaveNow() then
+    if not plan or not plan.Name or plan.Name == CHARON or IsEnding(plan.Name) or not CanLeaveNow()
+        or not Extras.RoomUnlocked(RoomData[plan.Name]) then
         return
     end
     local target = BuildRoom(plan.Name, {})
@@ -505,6 +584,63 @@ function HcoWatchingExit(run)
     RemoveInputBlock({ Name = "LeaveRoomPresentation" })
 end
 
+-- Se conserva el equipo y la historia local. Alcanzar al anfitrion es una
+-- transicion del juego, nunca cargar ni copiar su partida.
+local function RejoinRoom(room)
+    if not Friends.Any() and lastHost then
+        meetup, attemptedMeetup, missedHost = true, nil, true
+    end
+    if stopped or leaving or OwnRun.Spectating or Friends.MyOrder == 0 then
+        return
+    end
+    local host = Friends.Best(function(friend) return friend.Order == 0 end)
+    if not host or not host.Connected or not host.Peer or host.Peer.Silent then
+        if lastHost and not missedHost then meetup, attemptedMeetup, missedHost = true, nil, true end
+        return
+    end
+    if lastHost ~= host then
+        meetup, attemptedMeetup = lastHost ~= nil or hadParty or (room ~= nil and Depth(room) > 1), nil
+        lastHost = host
+    end
+    if missedHost then meetup, missedHost = true, nil end
+    hadParty = true
+    local peer = host.Peer
+    if not room or not meetup or not peer.InRun or peer.Leaving or peer.Dead or not peer.Room
+        or IsEnding(peer.Room) or IsEnding(room.Name) or peer.Room == CHARON or room.Name == CHARON
+        or not Extras.RoomUnlocked(RoomData[peer.Room])
+        or (peer.Room == HADES and peer.Fight == "BossHadesPeaceful") or peer.Depth < Depth(room) then
+        return
+    end
+    if peer.Room == room.Name and peer.Depth == Depth(room) and peer.Flipped == (room.Flipped == true) then
+        meetup = false
+        return
+    end
+    if not CanLeaveNow() or not (peer.Depth > Depth(room) or peer.Owner) then return end
+    local attempt = peer.Room .. ":" .. peer.Depth .. ":" .. tostring(peer.Flipped)
+    if attemptedMeetup == attempt then return end
+    attemptedMeetup = attempt
+    local ok, target = pcall(BuildRoom, peer.Room, {})
+    if not ok then
+        HcoLog("ERROR reconexion: " .. tostring(target))
+        return
+    end
+    local door = { Room = target, ExitFunctionName = "HcoWatchingExit" }
+    local trip = StartTrip(target, ToRoomOf(peer))
+    meetup = false
+    thread(function()
+        local closeDoors, exit = room.CloseDoorsOnUse, room.ExitFunctionName
+        room.CloseDoorsOnUse, room.ExitFunctionName = nil, "HcoWatchingExit"
+        local success, message = pcall(LeaveRoom, CurrentRun, door)
+        room.CloseDoorsOnUse, room.ExitFunctionName = closeDoors, exit
+        if not success then
+            HcoLog("ERROR reconexion: " .. tostring(message))
+            if leaving == trip then leaving = nil end
+        elseif leaving == trip and not trip.Started then
+            leaving = nil
+        end
+    end)
+end
+
 local function Update()
     local room = MyRoom()
     if leaving and (not room or leaving.From ~= room) then
@@ -527,6 +663,7 @@ local function Update()
             notice = not IsEmpty(ActiveScreens) and T("Cierra el menú para salir") or T("Saliendo")
         end
     end
+    RejoinRoom(room)
     if OwnRun.Spectating and room and not leaving and not stopped then
         FollowFriend(room)
     end
@@ -549,7 +686,7 @@ local function UseDoor(door)
         return
     end
     -- Lo que el juego no dejaria usar, que lo explique el juego.
-    if stopped or not room or not Friends.Any() or not IsShared(room) or not door or not door.Room or not door.ReadyToUse
+    if stopped or not room or not Friends.Any() or not IsShared(room) or not door or not door.Room or IsEnding(door.Room.Name) or not door.ReadyToUse
         or not CheckRoomExitsReady(room) or CheckSpecialDoorRequirement(door) ~= nil
         or (room.SellTraitShrineUpgrade and room.SellTraitShop ~= nil and GetNumMetaUpgrades("ForceSellShrineUpgrade") > 0
             and not room.SoldTrait and not IsEmpty(room.SellOptions)) then
@@ -583,9 +720,31 @@ end
 ------------------------------------------------------------------- Para los demas archivos
 
 -- En cada cuadro, antes de enviar.
+local function SyncChallengeSwitch(room)
+    if not room or stopped or leaving or OwnRun.Spectating or room.StartedChallengeEncounter or room.HcoChallengeTriggered then
+        return
+    end
+    local sw = room.ChallengeSwitch
+    if not sw or not sw.ObjectId or not StartChallengeEncounter then
+        return
+    end
+    local depth = Depth(room)
+    for _, friend in ipairs(Friends.All()) do
+        local peer = friend.Peer
+        if peer and peer.InRun and peer.Challenge and peer.Room == room.Name and peer.Depth == depth then
+            room.HcoChallengeTriggered = true
+            thread(StartChallengeEncounter, sw)
+            return
+        end
+    end
+end
+
 function SameRoom.Frame()
     ReadPeers()
-    SendSession(Update())
+    RefreshHostPact()
+    local room = Update()
+    SyncChallengeSwitch(room)
+    SendSession(room)
 end
 
 -- El mismo mapa en espejo es otro lugar: las posiciones no coinciden.
@@ -596,9 +755,20 @@ end
 
 -- Donde se comparten los enemigos, para SharedEnemies.lua. false: aqui no (Caronte y el final son de
 -- cada uno). nil: todavia no se sabe.
+function SameRoom.IsEnding(name)
+    local target = name or (CurrentRun and CurrentRun.CurrentRoom and CurrentRun.CurrentRoom.Name) or tostring(GetMapName({}))
+    return IsEnding(target)
+end
+
+function SameRoom.Reset()
+    hostPact, pactHost = nil, nil
+    presentingUntil = 0
+end
+
 function SameRoom.Fight(place)
     local room = MyRoom()
-    if not Friends.Any() or stopped or (room and (room.Name == CHARON or IsEnding(room.Name))) then
+    if not Friends.Any() or stopped or (room and (room.Name == CHARON or IsEnding(room.Name)
+        or (room.Encounter and room.Encounter.Name == "BossHadesPeaceful"))) then
         return false
     elseif not room then
         return nil
@@ -694,15 +864,76 @@ function SameRoom.Stop()
     if start and not start.Going then
         thread(original.StartOver) -- estaba esperando: que no se quede en la puerta
     end
-    stopped, pending, leaving, notice, start = true, nil, nil, nil, nil
+    stopped, pending, leaving, notice, start, hostPact, pactHost = true, nil, nil, nil, nil, nil, nil
+    meetup, lastHost, attemptedMeetup, missedHost, hadParty = nil, nil, nil, nil, nil
 end
 
+-- Limita solo la espera dentro de las dos entradas: el juego conserva sus voces,
+-- sus bloqueos y su limpieza normal. No se toca ningun otro waitUntil.
+local function InstallSurfaceRecovery()
+    local notifyDistance, waitEvent = NotifyWithinDistance, waitUntil
+    if not notifyDistance or not waitEvent then return end
+    local arrivals = setmetatable({}, { __mode = "k" })
+    local function Wrap(entrance)
+        return function(run, room, ...)
+            local co = coroutine.running()
+            if not co or not room or not room.HeroEndPoint or not run.Hero then
+                return entrance(run, room, ...)
+            end
+            local endId, hero = room.HeroEndPoint, run.Hero
+            arrivals[co] = { Run = run, Room = room, Hero = hero, EndId = endId, Event = "WithinDistance" .. endId }
+            local result = table.pack(pcall(entrance, run, room, ...))
+            arrivals[co] = nil
+            if not result[1] then error(result[2]) end
+            return table.unpack(result, 2, result.n)
+        end
+    end
+    NotifyWithinDistance = function(args)
+        local entry = arrivals[coroutine.running()]
+        if entry and args.Id == entry.Hero.ObjectId and args.DestinationId == entry.EndId and args.Notify == entry.Event then
+            local distance = GetDistance(args) or 0
+            args.Timeout = math.max(12, math.min(60, distance / 100 + 8))
+            entry.DistanceNotifier = true
+        end
+        return notifyDistance(args)
+    end
+    waitUntil = function(event, ...)
+        local entry = arrivals[coroutine.running()]
+        local result = table.pack(waitEvent(event, ...))
+        if entry and entry.DistanceNotifier and event == entry.Event and CurrentRun == entry.Run
+            and CurrentRun.CurrentRoom == entry.Room and CurrentRun.Hero == entry.Hero and not entry.Hero.IsDead then
+            local args = { Id = entry.Hero.ObjectId, DestinationId = entry.EndId }
+            local distance = GetDistance(args)
+            if distance and distance > 30 and GetLocation({ Id = entry.EndId }) then
+                Stop({ Id = args.Id })
+                Teleport(args)
+            end
+        end
+        return table.unpack(result, 1, result.n)
+    end
+    if RoomEntranceE_Intro then RoomEntranceE_Intro = Wrap(RoomEntranceE_Intro) end
+    if RoomEntranceSurface then RoomEntranceSurface = Wrap(RoomEntranceSurface) end
+end
+
+
 function SameRoom.Install()
+    InstallSurfaceRecovery()
     Extras.Install(SharedEnemies.WithDice)
     original.AttemptUseDoor = AttemptUseDoor
     AttemptUseDoor = UseDoor
     original.StartOver = StartOver
     StartOver = LeaveHouse
+    if GetNumMetaUpgrades then
+        original.GetNumMetaUpgrades = GetNumMetaUpgrades
+        GetNumMetaUpgrades = function(upgradeName, ...)
+            if hostPact and pactHost and Friends.Get(pactHost.Number) == pactHost and pactHost.Order == 0
+                and pactHost.Connected and Friends.MyOrder ~= 0 and not OwnRun.Spectating and Look.Has("SyncPact")
+                and PACT_BY_NAME[upgradeName] and MyRoom() ~= nil then
+                return hostPact[upgradeName]
+            end
+            return original.GetNumMetaUpgrades(upgradeName, ...)
+        end
+    end
 
     local leaveRoom = LeaveRoom
     LeaveRoom = function(run, door, ...)
@@ -715,6 +946,19 @@ function SameRoom.Install()
             end
         end
         return leaveRoom(run, door, ...)
+    end
+
+    if UpgradeAcquiredPresentation then
+        local upgradePresentation = UpgradeAcquiredPresentation
+        UpgradeAcquiredPresentation = function(...)
+            presentingUntil = HcoTime() + 0.6
+            local ok, result = pcall(upgradePresentation, ...)
+            presentingUntil = 0
+            if not ok then
+                error(result)
+            end
+            return result
+        end
     end
 
     local teardownRoomArt = TeardownRoomArt

@@ -12,6 +12,7 @@ extern "C" {
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -302,7 +303,66 @@ int main(int argc, char **argv) {
     Menus menus{a, b, check, ready, arrivals};
     if (part != "fuga" && part != "casos")
         g_fake.Net(40, 50, 6); // una conexion mediocre
-    if (part == "menus") {
+    if (part == "pacto") {
+        check(b.Is("not Mod('Look').Has('SyncPact')"), "Pacto independiente por defecto");
+        a.Do("SetPactLevel(3)");
+        b.Do("SetPactLevel(1) Mod('Look').Set('SyncPact', true)");
+        check(Until(4, [&] { return b.Is("PactLevel() == 3 and SavedPactLevel() == 1"); }), "Pacto efimero");
+        b.Do("CurrentRun.Hero.IsDead = true");
+        check(Until(2, [&] { return b.Is("PactLevel() == 1 and SavedPactLevel() == 1"); }), "al morir vuelve su Pacto");
+        b.Do("CurrentRun.Hero.IsDead = false");
+        check(Until(2, [&] { return b.Is("PactLevel() == 3"); }), "Pacto vuelve al reanudar");
+        b.Do("CurrentDeathAreaRoom = {}");
+        check(Until(2, [&] { return b.Is("PactLevel() == 1 and SavedPactLevel() == 1"); }), "al volver a casa queda el Pacto local");
+        b.Do("CurrentDeathAreaRoom = nil");
+        check(Until(2, [&] { return b.Is("PactLevel() == 3"); }), "reconexion prepara Pacto");
+        b.Do("HcoLeave()");
+        check(Until(3, [&] { return b.Is("PactLevel() == 1 and SavedPactLevel() == 1"); }), "salir restaura Pacto local");
+        g_fake.AcceptInvite(2, g_fake.LastLobby());
+        check(Until(4, [&] { return b.Is("PactLevel() == 3 and SavedPactLevel() == 1"); }), "reconexion recibe Pacto fresco");
+    } else if (part == "superficie") {
+        check(b.Is("TestSurfaceWalk()"), "entrada real: plazo, teletransporte y limpieza del motor");
+        check(b.Do("SetJoinTestRoom('D_Boss01', 35)"), "invitado queda en la salida de Hades");
+        a.Do("CurrentDeathAreaRoom = {}");
+        check(Until(5, [&] { return b.Is("DoorsReady() and Mod('Friends').Get(2).Peer.Home"); }) &&
+            b.Do("SetDoor('E_Intro') Use(1)"), "invitado toma su salida aunque el anfitrion ya volvio a casa");
+        check(Until(4, [&] { return b.Is("CurrentRun.CurrentRoom.Name == 'E_Intro'") && arrivals(b) > 1; }), "la salida sigue la historia personal");
+    } else if (part == "reconexion") {
+        const uint64_t lobby = g_fake.LastLobby();
+        check(a.Do("Combat = true SetDoor('A_Combat10')") && b.Do("Combat = true SetDoor('A_Combat10')") &&
+              cross(1, 1, 0.02), "entran juntos a una pelea");
+        check(Until(5, [&] { return a.Is("Mod('SharedEnemies').IsOwner()") && b.Is("FriendVisible()"); }), "antes de cortar hay dueño y copia");
+        b.Do("HcoLeave()");
+        Wait(1.2);
+        g_fake.AcceptInvite(2, lobby);
+        check(Until(5, [&] { return b.Is("FriendVisible()") && same() && a.Is("Mod('SharedEnemies').IsOwner()"); }), "reconexion en combate conserva al dueño y al personaje");
+        b.Do("HcoLeave()");
+        Wait(1.2);
+        check(a.Do("SetJoinTestRoom('A_Combat11', 3)") && b.Do("SetJoinTestRoom('A_Combat10', 2)"), "host ya cruzo mientras el invitado no");
+        g_fake.AcceptInvite(2, lobby);
+        const auto sameCombat = [&] {
+            const auto x = info(a), y = info(b);
+            return field(x, 0) == field(y, 0) && field(x, 1) == field(y, 1) && field(x, 3) == field(y, 3);
+        };
+        check(Until(8, [&] { return field(info(b), 0) == "A_Combat11" && sameCombat() &&
+            b.Is("next(ActiveEnemies) ~= nil and not Mod('SharedEnemies').IsOwner()"); }),
+            "checkpoint anterior alcanza al anfitrion y recibe sus enemigos: " + info(b));
+        const std::string restart = std::string(argv[1]) + "2-restart/HcoOnline";
+        check(Until(4, [&] { return b.Is("Mod('Friends').AnyConnected()"); }) && b.Do("SaveJoinTestRoom()"), "guarda el id de sala vigente antes de reiniciar");
+        if (!check(std::filesystem::is_directory(restart), "hay una copia aislada para reiniciar"))
+            return 1;
+        g_fake.Restart(2);
+        lua_close(b.L);
+        b.exists[0] = b.exists[1] = b.exists[2] = false;
+        b.others.clear();
+        if (!check(Create(b, 2, restart, argv[2], argv[5], argv[3]) &&
+            b.Do("StartFakeRun('BowWeapon', 3) LoadJoinTestRoom()"),
+            "reabre la partida local en una instancia nueva"))
+            return 1;
+        check(Until(8, [&] { return field(info(b), 0) == "A_Combat11" && sameCombat() &&
+            b.Is("FriendVisible() and next(ActiveEnemies) ~= nil"); }),
+            "reiniciar encuentra la sala de Steam y recupera los enemigos del anfitrion");
+    } else if (part == "menus") {
         menus.Settings();
     } else if (part == "bendiciones") {
         menus.Boons();
@@ -343,6 +403,8 @@ int main(int argc, char **argv) {
         fights.Zones({"D_MiniBoss03", "D_MiniBoss04"});
     } else if (part == "dioses") {
         fights.Gods();
+    } else if (part == "historias") {
+        fights.StoryAndStyx();
     } else if (part == "especiales") {
         fights.Specials();
     } else if (part == "furias") {

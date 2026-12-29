@@ -12,16 +12,18 @@
 namespace hco {
 
 constexpr uint32_t kMagic = 0x314F4348; // "HCO1"
-constexpr uint8_t kProtocolVersion = 8;
+constexpr uint8_t kProtocolVersion = 11;
+constexpr size_t kSteamHeaderSize = 24;
+constexpr size_t kSteamPayloadMax = 1200; // todos los mensajes HCO, incluso la lista maxima de enemigos
 constexpr uint8_t kTypeState = 1;
 constexpr float kMaxCoord = 1000000.0f;
 
 // Las ultimas acciones viajan repetidas en cada mensaje: si uno se pierde, llegan en el siguiente.
 constexpr size_t kMaxActions = 10;
-constexpr size_t kActionSize = 16;
-constexpr size_t kHeaderSize = 68;
+constexpr size_t kActionSize = 18;
+constexpr size_t kHeaderSize = 72;
 constexpr size_t kStateSize = kHeaderSize + kMaxActions * kActionSize;
-constexpr uint8_t kMaxWeapon = 200; // numero de arma en la lista de Puppet.lua, nunca un nombre
+constexpr uint16_t kMaxWeapon = 2000; // numero de arma en la lista de Puppet.lua, nunca un nombre
 constexpr uint8_t kMaxMainWeapon = 6;
 constexpr uint8_t kMaxAspect = 8;
 constexpr uint16_t kMaxDepth = 9999;
@@ -31,7 +33,8 @@ constexpr uint32_t kMaxActionAgeMs = 1000;
 constexpr int kMaxFriends = 3; // cuatro jugadores en total
 
 // Effect: un arma que disparo una bendicion, hacia un lugar. EffectAt: lo mismo, pero sale de ese lugar.
-enum class ActionKind : uint8_t { Charge = 1, Fire = 2, Cancel = 3, Dash = 4, Effect = 5, EffectAt = 6 };
+// Release: suelta o recoge un arma (escudo de Zeus, arco). ProjectileDeath: explosion o fin de proyectil (bombas de Lucifer).
+enum class ActionKind : uint8_t { Charge = 1, Fire = 2, Cancel = 3, Dash = 4, Effect = 5, EffectAt = 6, Release = 7, ProjectileDeath = 8, RoomObject = 9 };
 
 struct HeroAction {
     uint32_t id = 0;
@@ -39,7 +42,7 @@ struct HeroAction {
     float angle = 0; // grados, [0, 360)
     float x = 0, y = 0; // hacia donde. Viaja en enteros, contado desde donde esta el personaje
     uint8_t kind = 0;
-    uint8_t weapon = 0;
+    uint16_t weapon = 0;
 };
 
 // Donde va cada uno en la fuga. Las salas viajan como hash: el que recibe solo las reconoce si
@@ -55,9 +58,10 @@ struct Session {
     static constexpr uint16_t kOwner = 128;    // los enemigos de su sala los maneja su juego
     static constexpr uint16_t kFighting = 256; // su jefe ya esta listo para empezar
     static constexpr uint16_t kDead = 512;     // murio y mira como siguen los otros
-    static constexpr uint16_t kHome = 1024;    // esta en la casa; con kReady, listo para empezar una fuga
+    static constexpr uint16_t kHome = 1024;      // esta en la casa; con kReady, listo para empezar una fuga
+    static constexpr uint16_t kChallenge = 2048; // abrio el cofre con desafio (Infernal Trove) en esta sala
     static constexpr uint16_t kAll =
-        kReady | kLeaving | kNextFlip | kExitLeft | kExitRight | kFlipped | kOwner | kFighting | kDead | kHome;
+        kReady | kLeaving | kNextFlip | kExitLeft | kExitRight | kFlipped | kOwner | kFighting | kDead | kHome | kChallenge;
 
     uint32_t room = 0; // 0 = no esta en una fuga
     uint32_t next = 0;
@@ -73,8 +77,10 @@ struct Session {
     uint8_t revives = 0;    // cuantas veces revivio al que recibe este mensaje, da la vuelta en 255
     // Lo que hay ademas de la pelea en "next" si esta saliendo, o si no en "room". Los bits, en Extras.lua.
     uint8_t extras = 0;
+    static constexpr uint32_t kAllPact = 0x7FFFF; // 18 bits de Pacto de Castigo + bit 18 (valido)
     uint32_t seed = 0;      // el azar de los jefes: el mismo en todos los PC
     uint32_t encounter = 0; // que pelea hay en "next" si esta saliendo, o si no en "room"
+    uint32_t pact = 0;      // niveles de Pacto de Castigo del anfitrion (EM1-4, Forced Overtime, etc.)
 };
 
 struct HeroState {
@@ -112,14 +118,15 @@ inline uint32_t HashName(const char *s) {
 }
 
 inline bool IsValid(const HeroAction &a, uint32_t stateTimeMs) {
-    return a.kind >= static_cast<uint8_t>(ActionKind::Charge) && a.kind <= static_cast<uint8_t>(ActionKind::EffectAt) &&
+    return a.kind >= static_cast<uint8_t>(ActionKind::Charge) && a.kind <= static_cast<uint8_t>(ActionKind::RoomObject) &&
+           (a.kind != static_cast<uint8_t>(ActionKind::RoomObject) || a.weapon <= 3) &&
            a.weapon >= 1 && a.weapon <= kMaxWeapon && std::isfinite(a.angle) && std::isfinite(a.x) && std::isfinite(a.y) &&
            stateTimeMs - a.timeMs <= kMaxActionAgeMs;
 }
 
 inline bool IsValid(const Session &s) {
     const uint16_t f = s.flags;
-    if ((f & ~Session::kAll) != 0 || s.depth > kMaxDepth || s.runDepth > kMaxDepth)
+    if ((f & ~Session::kAll) != 0 || (s.pact & ~Session::kAllPact) != 0 || s.depth > kMaxDepth || s.runDepth > kMaxDepth)
         return false;
     if (s.style > (Session::kOutline | Session::kColoredDash))
         return false;
@@ -187,6 +194,7 @@ inline size_t Encode(const HeroState &s, uint8_t (&out)[kStateSize]) {
     out[58] = s.session.extras;
     std::memcpy(out + 60, &s.session.seed, 4);
     std::memcpy(out + 64, &s.session.encounter, 4);
+    std::memcpy(out + 68, &s.session.pact, 4);
     for (size_t i = 0; i < s.actionCount; ++i) {
         const HeroAction &a = s.actions[i];
         uint8_t *p = out + kHeaderSize + i * kActionSize;
@@ -195,10 +203,11 @@ inline size_t Encode(const HeroState &s, uint8_t (&out)[kStateSize]) {
         std::memcpy(p + 4, &a.timeMs, 4);
         std::memcpy(p + 8, &turn, 2);
         p[10] = a.kind;
-        p[11] = a.weapon;
+        p[11] = 0;
+        std::memcpy(p + 12, &a.weapon, 2);
         const int16_t dx = Offset(a.x - s.x), dy = Offset(a.y - s.y);
-        std::memcpy(p + 12, &dx, 2);
-        std::memcpy(p + 14, &dy, 2);
+        std::memcpy(p + 14, &dx, 2);
+        std::memcpy(p + 16, &dy, 2);
     }
     return kStateSize;
 }
@@ -237,6 +246,7 @@ inline bool Decode(const uint8_t *data, size_t size, HeroState &out) {
     s.session.extras = data[58];
     std::memcpy(&s.session.seed, data + 60, 4);
     std::memcpy(&s.session.encounter, data + 64, 4);
+    std::memcpy(&s.session.pact, data + 68, 4);
     s.session.flags = static_cast<uint16_t>(flags & ~1u);
     for (size_t i = 0; i < s.actionCount; ++i) {
         HeroAction &a = s.actions[i];
@@ -247,10 +257,12 @@ inline bool Decode(const uint8_t *data, size_t size, HeroState &out) {
         std::memcpy(&turn, p + 8, 2);
         a.angle = static_cast<float>(turn) * 360.0f / 65536.0f;
         a.kind = p[10];
-        a.weapon = p[11];
+        if (p[11] != 0)
+            return false;
+        std::memcpy(&a.weapon, p + 12, 2);
         int16_t dx, dy;
-        std::memcpy(&dx, p + 12, 2);
-        std::memcpy(&dy, p + 14, 2);
+        std::memcpy(&dx, p + 14, 2);
+        std::memcpy(&dy, p + 16, 2);
         a.x = s.x + dx;
         a.y = s.y + dy;
     }

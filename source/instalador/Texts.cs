@@ -1,4 +1,4 @@
-// Los textos del instalador. En el codigo estan en español; con Windows en otro idioma salen en ingles.
+﻿// Los textos del instalador. En el codigo estan en español; con Windows en otro idioma salen en ingles.
 // La ventana traduce sola lo que recibe; solo lo que lleva un dato adentro va con Texts.T("... {0}", dato).
 // tests\test_nombres.ps1 avisa si falta alguna traduccion.
 using System.Collections.Generic;
@@ -8,12 +8,18 @@ namespace Hco
 {
     public static class Texts
     {
-        public static bool Spanish = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "es";
+        public static string Language = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
+        public static bool Spanish
+        {
+            get { return Language == "es"; }
+            set { Language = value ? "es" : "en"; }
+        }
 
         public static string T(string text, params object[] args)
         {
-            string english;
-            if (!Spanish && text != null && English.TryGetValue(text, out english)) text = english;
+            string translated;
+            if (Language == "ko" && text != null && Korean.TryGetValue(text, out translated)) text = translated;
+            else if (!Spanish && text != null && English.TryGetValue(text, out translated)) text = translated;
             return args.Length > 0 ? string.Format(text, args) : text;
         }
 
@@ -148,6 +154,111 @@ namespace Hco
               "Free fan-made mod, not affiliated with or endorsed by Supergiant Games. It includes no game files." },
             { "Basado en HadesCoopMod, HadesModLoader y HadesMainMenuAPI, de Uladzislau “TheNormalnij” Niakalayevich, con licencia MIT.",
               "Based on HadesCoopMod, HadesModLoader and HadesMainMenuAPI, by Uladzislau “TheNormalnij” Niakalayevich, under the MIT license." },
+        };
+
+        static readonly Dictionary<string, string> Korean = new Dictionary<string, string>
+        {
+            { "Instalar", "설치" },
+            { "Desinstalar", "제거" },
+            { "Actualizar", "업데이트" },
+            { "Reparar", "복구" },
+            { "Cerrar", "닫기" },
+            { "Volver", "뒤로" },
+            { "Cancelar", "취소" },
+            { "Continuar", "계속" },
+            { "Reintentar", "다시 시도" },
+            { "Ahora no", "나중에" },
+            { "Abrir Hades", "하데스 실행" },
+            { "Elegir carpeta", "폴더 선택" },
+            { "Elegir otra carpeta", "다른 폴더 선택" },
+            { "Cambiar carpeta", "폴더 변경" },
+            { "Buscar actualización", "업데이트 확인" },
+            { "Copiar detalles", "상세 정보 복사" },
+            { "Cómo se juega", "플레이 방법" },
+            { "Créditos y licencias", "제작진 및 라이선스" },
+            { "Juega Hades con hasta tres amigos, cada uno en su PC. Antes de instalar se copian tus partidas, y no se cambia ningún archivo del juego.", "친구 최대 3명과 각자의 PC에서 하데스를 함께 즐길 수 있습니다. 설치 전에 세이브를 백업하며 게임 파일은 변경하지 않습니다." },
+            { "Actualiza a la {0}", "{0}(으)로 업데이트" },
+            { "Tienes la {0}. Se conservan tus partidas y tu color. Tus amigos también tienen que actualizar.", "현재 버전은 {0}입니다. 세이브와 색상은 유지됩니다. 친구도 업데이트해야 합니다." },
+            { "El mod está incompleto", "모드 설치가 불완전합니다" },
+            { "La última instalación no terminó.", "마지막 설치가 완료되지 않았습니다." },
+            { "{0} archivo falta o cambió.", "파일 {0}개가 없거나 변경되었습니다." },
+            { "{0} archivos faltan o cambiaron.", "파일 {0}개가 없거나 변경되었습니다." },
+            { " Si vuelve a pasar, mira si el antivirus los quitó: Seguridad de Windows > Historial de protección.", " 문제가 반복되면 Windows 보안 > 보호 기록에서 백신이 파일을 제거했는지 확인하세요." },
+            { "Todo listo", "모두 완료되었습니다" },
+            { "Tienes instalada la versión {0}. En Hades, elige Jugar online en el menú principal.", "버전 {0}이 설치되었습니다. 하데스의 메인 메뉴에서 ‘온라인 플레이’를 선택하세요." },
+            { "Listo para jugar", "플레이할 준비가 되었습니다" },
+            { "1.  Tus amigos instalan este mismo archivo.\n2.  En Hades, todos eligen Jugar online en el menú principal.\n3.  Uno aprieta F8 e invita. Los demás aceptan en Steam.", "1.  친구도 같은 설치 파일로 설치합니다.\n2.  모두 하데스의 메인 메뉴에서 ‘온라인 플레이’를 선택합니다.\n3.  한 사람이 F8로 초대하고 나머지는 Steam에서 수락합니다." },
+            { "¿Quitar el mod?", "모드를 제거할까요?" },
+            { "Se borran solo los archivos que agregó este instalador. Tus partidas quedan como están.", "이 설치 프로그램이 추가한 파일만 삭제됩니다. 세이브는 그대로 유지됩니다." },
+            { "Mod desinstalado", "모드가 제거되었습니다" },
+            { "Hades quedó como antes de instalarlo. La copia de tus partidas sigue en Documentos.", "하데스가 설치 전 상태로 복원되었습니다. 세이브 백업은 문서 폴더에 남아 있습니다." },
+            { "Dejé esto porque lo cambiaste después de instalar:", "설치한 뒤 변경한 다음 파일은 그대로 두었습니다." },
+            { "y {0} más", "외 {0}개" },
+            { "No encuentro Hades", "하데스를 찾을 수 없습니다" },
+            { "Elige la carpeta “Hades” que está dentro de “steamapps\\common”. En Steam: clic derecho en Hades > Administrar > Ver archivos locales.", "‘steamapps\\common’ 안의 ‘Hades’ 폴더를 선택하세요. Steam에서 하데스를 오른쪽 클릭한 뒤 관리 > 로컬 파일 보기를 선택하세요." },
+            { "Carpeta de Hades", "하데스 폴더" },
+            { "Cierra Hades para seguir", "계속하려면 하데스를 종료하세요" },
+            { "Cuando se cierre, sigo solo.", "게임을 종료하면 자동으로 계속합니다." },
+            { "Hace falta tu permiso", "권한이 필요합니다" },
+            { "Hades está en una carpeta protegida. Windows te va a preguntar si dejas que este programa la cambie.", "하데스가 보호된 폴더에 있습니다. Windows에서 이 프로그램의 변경을 허용할지 묻습니다." },
+            { "Instalando", "설치 중" },
+            { "Desinstalando", "제거 중" },
+            { "Descargando", "다운로드 중" },
+            { "Un momento", "잠시만 기다려 주세요" },
+            { "Copiando tus partidas", "세이브 백업 중" },
+            { "Preparando los archivos", "파일 준비 중" },
+            { "Copiando a la carpeta de Hades", "하데스 폴더로 복사 중" },
+            { "Quitando los archivos del mod", "모드 파일 제거 중" },
+            { "Buscando una versión nueva", "새 버전 확인 중" },
+            { "En tu carpeta Descargas", "다운로드 폴더에서 확인 중" },
+            { "En la página del mod y en tu carpeta Descargas", "모드 페이지와 다운로드 폴더에서 확인 중" },
+            { "No hay una versión nueva en Descargas", "다운로드 폴더에 새 버전이 없습니다" },
+            { "Tienes la última versión", "이미 최신 버전입니다" },
+            { "Tienes la {0}. Si te pasan una más nueva, déjala en Descargas y vuelve a buscar, o ábrela directamente.", "현재 버전은 {0}입니다. 새 버전을 받으면 다운로드 폴더에 놓고 다시 확인하거나 직접 실행하세요." },
+            { "Es la {0}.", "버전 {0}입니다." },
+            { "Hay una versión nueva: {0}", "새 버전: {0}" },
+            { "Tienes la {0}. Tus amigos también tienen que actualizar.", "현재 버전은 {0}입니다. 친구도 업데이트해야 합니다." },
+            { "No se pudo abrir el instalador", "설치 프로그램을 열 수 없습니다" },
+            { "Vuelve a descargarlo y ábrelo otra vez.", "다시 다운로드한 뒤 실행하세요." },
+            { "Este archivo está dañado", "파일이 손상되었습니다" },
+            { "No se descargó completo. Vuelve a descargarlo y ábrelo otra vez.", "다운로드가 완료되지 않았습니다. 다시 다운로드한 뒤 실행하세요." },
+            { "No pude leer la carpeta de Hades", "하데스 폴더를 읽을 수 없습니다" },
+            { "Reinicia el PC y vuelve a intentar.", "PC를 다시 시작한 뒤 재시도하세요." },
+            { "No se pudo desinstalar", "제거하지 못했습니다" },
+            { "No se cambió nada. Vuelve a intentar.", "변경된 내용은 없습니다. 다시 시도하세요." },
+            { "No se pudo terminar", "작업을 완료하지 못했습니다" },
+            { "Hades quedó como estaba. Vuelve a intentar; si se repite, copia los detalles y mándalos.", "하데스는 이전 상태 그대로입니다. 다시 시도하고 문제가 반복되면 상세 정보를 복사해 전달해 주세요." },
+            { "No se abrió", "실행되지 않았습니다" },
+            { "Dijiste que no, así que no se cambió nada.", "권한을 허용하지 않아 아무것도 변경하지 않았습니다." },
+            { "Windows no dejó abrirlo. No se cambió nada.", "Windows에서 실행을 차단했습니다. 변경된 내용은 없습니다." },
+            { "Esa carpeta no es la de Hades", "하데스 설치 폴더가 아닙니다" },
+            { "Elige la carpeta “Hades” que está dentro de “steamapps\\common”.", "‘steamapps\\common’ 안의 ‘Hades’ 폴더를 선택하세요." },
+            { "Este Hades no es el de Steam", "Steam판 하데스가 아닙니다" },
+            { "El mod usa Steam para conectarse con tus amigos. No funciona con la versión de Epic ni con otras.", "이 모드는 Steam을 통해 친구와 연결합니다. Epic판 등 다른 버전에서는 사용할 수 없습니다." },
+            { "A Hades le faltan archivos", "하데스 파일이 누락되었습니다" },
+            { "En Steam: clic derecho en Hades > Propiedades > Archivos instalados > Verificar. Después vuelve a intentar.", "Steam에서 하데스를 오른쪽 클릭한 뒤 속성 > 설치된 파일 > 게임 파일 무결성 검사를 실행하고 다시 시도하세요." },
+            { "Hades está abierto", "하데스가 실행 중입니다" },
+            { "Ciérralo y vuelve a intentar.", "게임을 종료한 뒤 다시 시도하세요." },
+            { "No hay espacio en el disco", "디스크 공간이 부족합니다" },
+            { "Libera un poco y vuelve a intentar. Hades quedó como estaba.", "공간을 확보한 뒤 다시 시도하세요. 하데스는 이전 상태 그대로입니다." },
+            { "El antivirus bloqueó un archivo", "백신이 파일을 차단했습니다" },
+            { "Hades quedó como estaba. Mira en Seguridad de Windows > Historial de protección cuál fue.", "하데스는 이전 상태 그대로입니다. Windows 보안 > 보호 기록에서 차단된 파일을 확인하세요." },
+            { "Otro programa está usando un archivo", "다른 프로그램이 파일을 사용 중입니다" },
+            { "Hades quedó como estaba. Reinicia el PC y vuelve a intentar.", "하데스는 이전 상태 그대로입니다. PC를 다시 시작한 뒤 재시도하세요." },
+            { "Ya hay otro mod instalado", "다른 모드가 이미 설치되어 있습니다" },
+            { "Usa los mismos archivos que este, así que no cambié nada. Quítalo y vuelve a intentar.", "같은 파일을 사용하므로 아무것도 변경하지 않았습니다. 다른 모드를 제거한 뒤 다시 시도하세요." },
+            { "No pude copiar tus partidas", "세이브를 백업하지 못했습니다" },
+            { "No se instaló nada. Cierra Hades y Steam, y vuelve a intentar.", "설치된 항목은 없습니다. 하데스와 Steam을 종료한 뒤 다시 시도하세요." },
+            { "No pude ver si hay una versión nueva", "새 버전을 확인하지 못했습니다" },
+            { "Revisa tu conexión a internet y vuelve a intentar.", "인터넷 연결을 확인한 뒤 다시 시도하세요." },
+            { "Se cortó la descarga", "다운로드가 중단되었습니다" },
+            { "No se cambió nada. Revisa tu conexión y vuelve a intentar.", "변경된 내용은 없습니다. 인터넷 연결을 확인한 뒤 다시 시도하세요." },
+            { "La descarga no es de fiar", "다운로드를 신뢰할 수 없습니다" },
+            { "El archivo no coincide con el publicado. No se cambió nada.", "게시된 파일과 일치하지 않습니다. 변경된 내용은 없습니다." },
+            { "Hades - copia de seguridad", "하데스 - 세이브 백업" },
+            { "Proyecto de fans, sin relación con Supergiant Games", "Supergiant Games와 무관한 팬 프로젝트" },
+            { "Mod gratis hecho por fans, sin relación con Supergiant Games ni aprobado por ellos. No incluye archivos del juego.", "팬이 만든 무료 모드입니다. Supergiant Games와 무관하며 공식 승인을 받지 않았습니다. 게임 파일은 포함하지 않습니다." },
+            { "Basado en HadesCoopMod, HadesModLoader y HadesMainMenuAPI, de Uladzislau “TheNormalnij” Niakalayevich, con licencia MIT.", "Uladzislau ‘TheNormalnij’ Niakalayevich의 MIT 라이선스 프로젝트 HadesCoopMod, HadesModLoader, HadesMainMenuAPI를 기반으로 만들었습니다." },
         };
     }
 }

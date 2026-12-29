@@ -1,4 +1,4 @@
-# Arma paquete\HadesCoopOnline-<version>.exe con lo ya compilado en dist: un solo archivo que instala, actualiza y quita
+﻿# Arma paquete\HadesCoopOnline-<version>.exe con lo ya compilado en dist: un solo archivo que instala, actualiza y quita
 # el mod. Usa el compilador de C# que trae Windows. No toca la carpeta de Hades.
 param([string]$Destino = '', [string]$Temp = $env:TEMP) # Destino: carpeta del .exe; vacio, la carpeta paquete
 $ErrorActionPreference = 'Stop'
@@ -16,7 +16,7 @@ try {
     Copy-Item "$release\Content\Mods\*" "$out\Content\Mods" -Recurse
     Copy-Item "$h\base\*" "$out\Content\Mods" -Recurse -Force # los archivos del mod base que hubo que corregir
     Copy-Item "$h\dist\HcoOnline\*" $ours -Exclude *.log, *.lib, *.pdb, hco-config.txt
-    Copy-Item "$h\instalador\guia.txt", "$h\instalador\guide.txt" $ours
+    Copy-Item "$h\instalador\guia.txt", "$h\instalador\guide.txt", "$h\instalador\guide-ko.txt" $ours
     Copy-Item "$h\dist\ZHcoOnline.sjson" "$out\Content\Game\Animations"
     Copy-Item "$root\HadesCoopMod-src\HadesCoopMod-master\LICENSE.txt" "$ours\licencias\HadesCoopMod.txt"
     Copy-Item "$root\HadesCoopMod-src\HadesCoopMod-master\libs\EASTL-forge1.51\LICENSE" "$ours\licencias\EASTL.txt"

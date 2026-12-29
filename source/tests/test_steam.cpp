@@ -130,8 +130,13 @@ int main(int argc, char **argv) {
     Check(a.State() == NetState::Connected, "una carga larga no cuenta como desconexion");
     Run(6000, {&a});
     Check(a.State() == NetState::Linking, "avisa si el amigo deja de responder");
-    Run(600, {&a, &b});
-    Check(a.State() == NetState::Connected, "se recupera solo cuando vuelve");
+    const auto expired = a.net.PeerEpoch(0);
+    // El saludo de ambos lados y la siguiente consulta de miembros (500 ms).
+    Run(1500, {&a, &b});
+    Check(a.State() == NetState::Connected && b.State() == NetState::Connected && a.net.PeerEpoch(0) >= expired,
+          "se recupera solo cuando vuelve");
+    const auto afterSilence = a.net.PeerEpoch(0);
+    Check(afterSilence != 0, "una sesion recuperada vuelve a tener generacion");
 
     const uint32_t epoch = a.net.PeerEpoch(0);
     b.As([](SteamNet &n) { return n.Leave(), 0; });

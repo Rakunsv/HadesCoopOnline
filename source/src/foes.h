@@ -23,17 +23,19 @@ constexpr size_t kMaxFoeTypes = 12;
 constexpr size_t kMaxFoesPerPacket = 16;
 constexpr size_t kMaxFoes = 160;
 constexpr size_t kAliveBits = 256;
-constexpr size_t kFoeSize = 60;
+constexpr size_t kFoeSize = 64;
 constexpr size_t kFoesHeaderSize = 60 + kMaxFoeEncounters * 8 + kMaxFoeTypes * 4 + kMaxFriends * 4;
 constexpr size_t kMaxFoesSize = kFoesHeaderSize + kMaxFoesPerPacket * kFoeSize;
 
-constexpr size_t kHitSize = 16;
+constexpr size_t kHitSize = 24;
 constexpr size_t kHitsHeaderSize = 20;
 constexpr size_t kMaxHitsPerPacket = 48;
 constexpr size_t kMaxHitsSize = kHitsHeaderSize + kMaxHitsPerPacket * kHitSize;
 
 constexpr float kMaxFoeHealth = 1000000.0f;
 constexpr float kMaxHitTotal = 1.0e9f;
+constexpr uint16_t kAllStatusMask = 0x0FFF;
+constexpr uint16_t kMaxStunMs = 5000;
 
 // Las marcas son las de SharedEnemies.lua.
 struct Foe {
@@ -62,6 +64,9 @@ struct Foe {
     float maxHealth = 0;
     float buffer = 0; // armadura
     float ack = 0;    // cuanto del dano del que recibe este mensaje ya esta descontado en health y buffer
+    uint16_t statusMask = 0;   // bits de estados activos en SharedEnemies.lua
+    uint16_t statusStacks = 0; // 4 bits cada uno: veneno, frio, perdicion, marca
+    uint16_t stunMs = 0;       // duracion restante de aturdimiento en ms
 };
 
 struct FoeSnapshot {
@@ -102,7 +107,8 @@ inline bool IsValid(const Foe &f, const FoeSnapshot &s) {
     return f.id != 0 && f.id <= s.topId && s.IsAlive(f.id) && (f.flags & ~Foe::kAllFlags) == 0 && f.target <= kMaxFriends + 1 &&
            f.encounter <= s.encounterCount && f.type != 0 && InRange(f.x, -kMaxCoord, kMaxCoord) &&
            InRange(f.y, -kMaxCoord, kMaxCoord) && std::isfinite(f.angle) && InRange(f.maxHealth, 0, kMaxFoeHealth) &&
-           InRange(f.health, 0, kMaxFoeHealth) && InRange(f.buffer, 0, kMaxFoeHealth) && InRange(f.ack, 0, kMaxHitTotal);
+           InRange(f.health, 0, kMaxFoeHealth) && InRange(f.buffer, 0, kMaxFoeHealth) && InRange(f.ack, 0, kMaxHitTotal) &&
+           (f.statusMask & ~kAllStatusMask) == 0 && f.stunMs <= kMaxStunMs;
 }
 
 inline bool IsValid(const FoeSnapshot &s) {
@@ -170,6 +176,10 @@ inline size_t Encode(const FoeSnapshot &s, uint8_t (&out)[kMaxFoesSize]) {
         Put(p + 36, f.maxHealth);
         Put(p + 40, f.buffer);
         Put(p + 44, f.ack);
+        Put(p + 57, f.statusMask);
+        Put(p + 59, f.statusStacks);
+        Put(p + 61, f.stunMs);
+        p[63] = 0;
     }
     return kFoesHeaderSize + s.foeCount * kFoeSize;
 }
@@ -214,7 +224,10 @@ inline bool Decode(const uint8_t *data, size_t size, FoeSnapshot &out) {
         f.attacks = p[30], f.moves = p[31], f.hops = p[56];
         Take(p + 48, f.attackWeapon);
         Take(p + 52, f.point);
-        if (p[57] != 0 || p[58] != 0 || p[59] != 0)
+        Take(p + 57, f.statusMask);
+        Take(p + 59, f.statusStacks);
+        Take(p + 61, f.stunMs);
+        if (p[63] != 0)
             return false;
         Take(p + 32, f.health);
         Take(p + 36, f.maxHealth);
@@ -230,12 +243,16 @@ inline bool Decode(const uint8_t *data, size_t size, FoeSnapshot &out) {
 // Los golpes del que no es dueno. "total" suma todo lo que le hizo a ese enemigo: si un mensaje se
 // pierde, el siguiente trae lo mismo y mas.
 struct Hit {
-    static constexpr uint16_t kAllFlags = 0x03;
+    static constexpr uint16_t kAllFlags = 0x07; // 1: empujo  2: aturdido  4: lleva estados
     uint16_t id = 0;
-    uint16_t flags = 0; // 1: ademas lo empujo hasta x, y   2: quedo aturdido por esos golpes
+    uint16_t flags = 0;
     float total = 0;
     float x = 0;
     float y = 0;
+    uint16_t statusMask = 0;
+    uint16_t statusStacks = 0;
+    uint16_t stunMs = 0;
+    uint16_t statusSeq = 0;
 };
 
 struct HitList {
@@ -252,7 +269,8 @@ inline bool IsValid(const HitList &l) {
     for (size_t i = 0; i < l.count; ++i) {
         const Hit &h = l.hits[i];
         if (h.id == 0 || (h.flags & ~Hit::kAllFlags) != 0 || !InRange(h.total, 0, kMaxHitTotal) ||
-            !InRange(h.x, -kMaxCoord, kMaxCoord) || !InRange(h.y, -kMaxCoord, kMaxCoord))
+            !InRange(h.x, -kMaxCoord, kMaxCoord) || !InRange(h.y, -kMaxCoord, kMaxCoord) ||
+            (h.statusMask & ~kAllStatusMask) != 0 || h.stunMs > kMaxStunMs)
             return false;
     }
     return true;
@@ -277,6 +295,10 @@ inline size_t Encode(const HitList &l, uint8_t (&out)[kMaxHitsSize]) {
         Put(p + 4, l.hits[i].total);
         Put(p + 8, l.hits[i].x);
         Put(p + 12, l.hits[i].y);
+        Put(p + 16, l.hits[i].statusMask);
+        Put(p + 18, l.hits[i].statusStacks);
+        Put(p + 20, l.hits[i].stunMs);
+        Put(p + 22, l.hits[i].statusSeq);
     }
     return kHitsHeaderSize + l.count * kHitSize;
 }
@@ -300,6 +322,10 @@ inline bool Decode(const uint8_t *data, size_t size, HitList &out) {
         Take(p + 4, l.hits[i].total);
         Take(p + 8, l.hits[i].x);
         Take(p + 12, l.hits[i].y);
+        Take(p + 16, l.hits[i].statusMask);
+        Take(p + 18, l.hits[i].statusStacks);
+        Take(p + 20, l.hits[i].stunMs);
+        Take(p + 22, l.hits[i].statusSeq);
     }
     if (!IsValid(l))
         return false;
@@ -446,8 +472,17 @@ class HitStore {
         for (size_t i = 0; i < l.count; ++i) {
             Known &k = m_known[l.hits[i].id];
             const float total = std::max(k.hit.total, l.hits[i].total); // nunca baja
+            const bool hadStatus = k.hit.id != 0 && static_cast<int16_t>(l.hits[i].statusSeq - k.hit.statusSeq) < 0;
+            const uint16_t prevMask = k.hit.statusMask, prevStacks = k.hit.statusStacks;
+            const uint16_t prevStun = k.hit.stunMs, prevSeq = k.hit.statusSeq;
             k.hit = l.hits[i];
             k.hit.total = total;
+            if (hadStatus) {
+                k.hit.statusMask = prevMask;
+                k.hit.statusStacks = prevStacks;
+                k.hit.stunMs = prevStun;
+                k.hit.statusSeq = prevSeq;
+            }
             k.at = nowMs;
         }
         return true;
@@ -457,6 +492,13 @@ class HitStore {
         if (!m_has || place != m_place || depth != m_depth)
             return nullptr;
         const auto it = m_known.upper_bound(after);
+        return it == m_known.end() ? nullptr : &it->second;
+    }
+
+    const Known *Find(uint32_t place, uint16_t depth, uint16_t id) const {
+        if (!m_has || place != m_place || depth != m_depth)
+            return nullptr;
+        const auto it = m_known.find(id);
         return it == m_known.end() ? nullptr : &it->second;
     }
 

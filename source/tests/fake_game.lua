@@ -96,7 +96,10 @@ function GetWeaponData(_, name) return WeaponData[name] end
 Equipped, Animations, Effects, Sounds, Fired, WeaponProps, Obstacles = {}, {}, {}, {}, {}, {}, 0
 local refused = {} -- armas que el motor no quiere disparar
 function RefuseToFire(name) refused[name] = true end
-function EquipWeapon(args) assert(args.DestinationId == FRIEND) Equipped[args.Name] = true end
+function EquipWeapon(args)
+    assert(args.DestinationId == FRIEND)
+    for _, name in ipairs(args.Names or { args.Name }) do Equipped[name] = true end
+end
 function UnequipWeapon(args)
     assert(args.DestinationId == FRIEND and args.UnloadPackages == false)
     for _, name in ipairs(args.Names) do Equipped[name] = nil end

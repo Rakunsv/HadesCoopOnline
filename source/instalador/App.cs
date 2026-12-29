@@ -1,4 +1,4 @@
-// La ventana del instalador. El trabajo lo hace Core.cs; aca esta lo que se ve y lo que hace cada boton.
+﻿// La ventana del instalador. El trabajo lo hace Core.cs; aca esta lo que se ve y lo que hace cada boton.
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -109,12 +109,21 @@ namespace Hco
         public MainWindow(Options options)
         {
             this.options = options;
-            if (options.Language != null) Texts.Spanish = options.Language == "es";
+            if (options.Language != null) Texts.Language = options.Language;
             Title = Update.Product;
             Background = new SolidColorBrush(Color.FromRgb(0x1A, 0x15, 0x1E));
             ResizeMode = ResizeMode.CanMinimize; SizeToContent = SizeToContent.WidthAndHeight;
             using (var icon = new MemoryStream(Program.Resource("icono.ico"))) Icon = BitmapFrame.Create(icon, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
             using (var xaml = new MemoryStream(Program.Resource("Window.xaml"))) Content = XamlReader.Load(xaml);
+            if (Texts.Language == "ko")
+            {
+                var root = (FrameworkElement)Content;
+                root.Language = System.Windows.Markup.XmlLanguage.GetLanguage("ko-KR");
+                var korean = new FontFamily("Malgun Gothic, Global User Interface");
+                System.Windows.Documents.TextElement.SetFontFamily(root, korean);
+                Find<TextBlock>("Heading").FontFamily = korean;
+                Find<TextBlock>("ReaderTitle").FontFamily = korean;
+            }
             Find<Border>("Art").Child = scene;
             foreach (var name in new[] { "PlaceChange", "Guide", "Credits", "ReaderClose" }) Find<Button>(name).Content = Texts.T((string)Find<Button>(name).Content);
             heading = Find<TextBlock>("Heading"); body = Find<TextBlock>("Body"); placeText = Find<TextBlock>("PlaceText");
@@ -126,7 +135,7 @@ namespace Hco
             primary.GotKeyboardFocus += delegate { if (InputWithKeys()) Peek(true); }; primary.LostKeyboardFocus += delegate { Peek(false); };
             Button credits = Find<Button>("Credits"), guide = Find<Button>("Guide");
             credits.Click += delegate { Read(credits, "Créditos y licencias", CreditsText()); };
-            guide.Click += delegate { Read(guide, "Cómo se juega", payload == null ? "" : payload.Text(Texts.Spanish ? "guia.txt" : "guide.txt")); };
+            guide.Click += delegate { Read(guide, "Cómo se juega", payload == null ? "" : payload.Text(Texts.Spanish ? "guia.txt" : Texts.Language == "ko" ? "guide-ko.txt" : "guide.txt")); };
             Find<Button>("ReaderClose").Click += delegate { CloseReader(); };
 
             WindowStartupLocation = WindowStartupLocation.CenterScreen;

@@ -1,4 +1,4 @@
-# Usa el instalador de verdad, apretando sus botones, sobre un Hades falso. La ventana queda fuera de la pantalla y sin foco.
+﻿# Usa el instalador de verdad, apretando sus botones, sobre un Hades falso. La ventana queda fuera de la pantalla y sin foco.
 # Recorre: instalar, abrir la copia instalada como hace el juego, reparar, esperar a que se cierre Hades y desinstalar.
 param([Parameter(Mandatory = $true)][string]$Programa, [string]$Temp = $env:TEMP, [string]$Idioma = 'es')
 $ErrorActionPreference = 'Stop'
@@ -7,6 +7,8 @@ $env:COMPLUS_NoGuiFromShim = '1' # si no arranca, que no salga un cartel de Wind
 $script:failed = 0; $script:started = @()
 $say = if ($Idioma -eq 'es') {
     @{ Install = 'Instalar'; Ready = '^Listo para jugar$'; Close = 'Cerrar'; Broken = 'incompleto'; Repair = 'Reparar'; Version = 'versi'; Ask = 'Quitar el mod'; Remove = 'Desinstalar'; Wait = '^Cierra Hades'; Removed = '^Mod desinstalado$' }
+} elseif ($Idioma -eq 'ko') {
+    @{ Install = '설치'; Ready = '^플레이할 준비가 되었습니다$'; Close = '닫기'; Broken = '불완전'; Repair = '복구'; Version = '버전'; Ask = '모드를 제거'; Remove = '제거'; Wait = '^계속하려면 하데스를 종료'; Removed = '^모드가 제거되었습니다$' }
 } else {
     @{ Install = 'Install'; Ready = '^Ready to play$'; Close = 'Close'; Broken = 'incomplete'; Repair = 'Repair'; Version = 'version'; Ask = 'Remove the mod'; Remove = 'Uninstall'; Wait = '^Close Hades'; Removed = '^Mod uninstalled$' }
 }
@@ -62,6 +64,27 @@ try {
     Test-Case (Wait-Screen $p.Id '^Hades Co-op Online$') 'abre y ofrece instalar'
     Push-Button $p.Id $say.Install
     Test-Case ((Wait-Screen $p.Id $say.Ready) -and (Test-Path "$mod\HcoNet.dll") -and (Test-Path "$mod\HadesCoopOnline.exe")) 'instala'
+    if ($Idioma -eq 'ko') {
+        Push-Button $p.Id '플레이 방법'
+        $chapter = $null
+        for ($i = 0; -not $chapter -and $i -lt 30; $i++) {
+            $w = Get-Window $p.Id
+            if ($w) { $chapter = Find-Named $w ([Windows.Automation.AutomationElement]::NameProperty) '게임 시작하기' }
+            if (-not $chapter) { Start-Sleep -Milliseconds 100 }
+        }
+        Test-Case ($null -ne $chapter) 'la guia coreana esta en el paquete y se muestra'
+        if ($chapter) {
+            $clip = Find-Named $w ([Windows.Automation.AutomationElement]::AutomationIdProperty) 'ReaderScroll'
+            if ($clip) {
+                $r = $chapter.Current.BoundingRectangle
+                $c = $clip.Current.BoundingRectangle
+                Test-Case ($r.Width -gt 0 -and $r.Height -gt 0 -and $r.Right -le $c.Right + 1) 'el titulo coreano entra en el lector'
+            } else {
+                Test-Case $false 'se puede comprobar el tamano del lector coreano'
+            }
+        }
+        Push-Button $p.Id '뒤로'
+    }
     Push-Button $p.Id $say.Close; Test-Case ($p.WaitForExit(5000)) 'se cierra'
 
     Remove-Item "$mod\Menu.lua" -Confirm:$false
@@ -78,8 +101,13 @@ try {
     Push-Button $p.Id $say.Close; [void]$p.WaitForExit(5000)
 
     # Como lo abre el juego, con Hades abierto y sin version nueva en Descargas (o con la que haya).
-    Copy-Item "$env:WINDIR\System32\ping.exe" "$hf\x64\Hades.exe" -Force
-    $game = Start-Process "$hf\x64\Hades.exe" -ArgumentList '-n 90 127.0.0.1' -WindowStyle Hidden -PassThru
+    # Un ejecutable local que solo espera: no depende de ping.exe ni toca la red.
+    $dummySource = "$f\FakeHades.cs"
+    [IO.File]::WriteAllText($dummySource, 'static class FakeHades { static void Main() { System.Threading.Thread.Sleep(90000); } }')
+    $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    & $compiler /nologo /target:winexe "/out:$hf\x64\Hades.exe" $dummySource
+    if ($LASTEXITCODE -ne 0) { throw 'No se pudo compilar el juego simulado' }
+    $game = Start-Process "$hf\x64\Hades.exe" -WindowStyle Hidden -PassThru
     $p = Open-Program "$mod\HadesCoopOnline.exe" '--actualizar'
     Test-Case (Wait-Screen $p.Id $say.Version) 'desde el juego busca una version nueva'
     Stop-Process -Id $p.Id -Force -Confirm:$false; [void]$p.WaitForExit(5000)

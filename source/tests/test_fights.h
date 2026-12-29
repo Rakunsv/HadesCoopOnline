@@ -202,6 +202,53 @@ struct Fights {
         check(Fight(25, 60), "vuelve y terminan juntos: " + State());
     }
 
+    void StatusEffects() {
+        // El motor conserva el estado Lua que registro el callback incluso despues de salir de casa.
+        const std::string expected = "2,2,2/0"; // un callback del juego y uno del mod por efecto
+        check(a.Get("StatusHandlerCount()") == expected && b.Get("StatusHandlerCount()") == expected,
+              "los callbacks persistentes se registran una vez en el hilo principal, no al cargar una sala: " +
+                  a.Get("StatusHandlerCount()") + " / " + b.Get("StatusHandlerCount()"));
+        a.Do("collectgarbage('collect')");
+        b.Do("collectgarbage('collect')");
+        // Invitado aplica veneno (3) y hielo (4): el anfitrion los recibe y ralentiza.
+        b.Do("TriggerStatus(1, 'DamageOverTime', 3)");
+        b.Do("TriggerStatus(1, 'DemeterSlow', 4)");
+        check(Until(2, [&] { return Number(a, "FoeStatus(1, 'DamageOverTime')") == 3 && Number(a, "FoeStatus(1, 'DemeterSlow')") == 4; }),
+              "estado del invitado sincronizado al anfitrion: DoT=" + a.Get("FoeStatus(1, 'DamageOverTime')") + " Slow=" + a.Get("FoeStatus(1, 'DemeterSlow')"));
+        check(a.Is("FoeSpeed(1) < 1"), "DemeterSlow reduce velocidad en anfitrion: " + a.Get("FoeSpeed(1)"));
+
+        // Anfitrion aplica Charm: el invitado lo recibe.
+        a.Do("TriggerStatus(1, 'Charm', 1)");
+        check(Until(2, [&] { return Number(b, "FoeStatus(1, 'Charm')") >= 1 && b.Is("FoeCharmed(1)"); }),
+              "Charm del anfitrion sincronizado al invitado: " + b.Get("FoeStatus(1, 'Charm')"));
+
+        // Sin doble dano: el dano del efecto sincronizado en el anfitrion no se aplica dos veces.
+        const int hpBefore = Number(a, "FoeHealth(1)");
+        a.Do("StatusDamage(1, 'DamageOverTime', 12)");
+        Wait(0.3);
+        const int hpAfterOwner = Number(a, "FoeHealth(1)");
+        check(hpAfterOwner == hpBefore, "efecto remoto no duplica dano en anfitrion: " + std::to_string(hpBefore) + " -> " + std::to_string(hpAfterOwner));
+
+        // El dueno real del efecto (invitado) si aplica dano una sola vez.
+        b.Do("StatusDamage(1, 'DamageOverTime', 12)");
+        check(Until(2, [&] { return Number(a, "FoeHealth(1)") == hpBefore - 12 && Number(b, "FoeHealth(1)") == hpBefore - 12; }),
+              "dano de estado aplicado una vez: " + a.Get("FoeHealth(1)") + " / " + b.Get("FoeHealth(1)"));
+
+        // Aturdimiento (OnHitStun) sincronizado del invitado al anfitrion.
+        b.Do("TriggerStatus(1, 'OnHitStun', 1, 1.5)");
+        check(Until(2, [&] { return a.Is("FoeStunned(1)"); }),
+              "OnHitStun del invitado aturde en el anfitrion");
+
+        // Limpieza de estados se propaga a ambos.
+        a.Do("ClearStatus(1, 'Charm')");
+        b.Do("ClearStatus(1, 'DamageOverTime') ClearStatus(1, 'DemeterSlow')");
+        check(Until(2, [&] {
+                  return Number(b, "FoeStatus(1, 'Charm')") == 0 && !b.Is("FoeCharmed(1)") &&
+                         Number(a, "FoeStatus(1, 'DamageOverTime')") == 0 && Number(a, "FoeStatus(1, 'DemeterSlow')") == 0;
+              }),
+              "limpieza de estados sincronizada");
+    }
+
     void Rooms() {
         if (!check(Enter("A_Combat10"), "entran juntos a una sala con enemigos"))
             return;
@@ -209,14 +256,59 @@ struct Fights {
                   Names(a.Get("FoeList()")) == Names(b.Get("FoeList()")),
               "son los mismos enemigos: " + a.Get("FoeList()") + "  //  " + b.Get("FoeList()"));
         check(a.Is("Mod('SharedEnemies').IsOwner()") && !b.Is("Mod('SharedEnemies').IsOwner()"), "los maneja el anfitrion");
+        a.Do("AddTestBreakable(611000)");
+        b.Do("AddTestBreakable(611001)");
+        b.Do("BreakTestObject(611001)");
+        check(Until(2, [&] { return a.Is("TestObjectGone(611000)") && b.Is("TestObjectGone(611001)"); }),
+              "la vasija se rompe una vez en los dos, incluso con distintos ids");
+        a.Do("AddTestPillar(612000)");
+        b.Do("AddTestPillar(612001)");
+        b.Do("BreakTestPillar(612001)");
+        check(Until(2, [&] { return a.Get("TestPillarStage(612000)") == "TartarusPillarBase04A"; }),
+              "un pilar cambia a la misma etapa sin disparar el escombro remoto");
+        a.Do("Mod('SharedEnemies').PlayRoomObject(3, 1800, 900, 0, 60)");
+        check(a.Get("TestPillarStage(612000)") == "TartarusPillarBase04A",
+              "la misma etapa recibida dos veces no rompe otra seccion");
+        a.Do("WatchFoeFlash(1)");
+        b.Do("WatchFoeFlash(1)");
         std::string before = a.Get("FoeList()");
         b.Do("Hit(1, 10)");
         check(Until(1.5, [&] { return a.Get("FoeList()") != before && SameFoes(); }),
               "el golpe del invitado baja la vida en los dos: " + a.Get("FoeList()") + "  //  " + b.Get("FoeList()"));
+        check(Number(a, "WatchedFlashes()") == 1 && Number(b, "WatchedFlashes()") <= 1,
+              "golpe remoto destella una vez en el anfitrion y el acuse no duplica el flash local");
+        check(Number(a, "WatchedShakes()") == 1, "el impacto remoto mueve solo al enemigo en el anfitrion");
+        check(a.Get("WatchedDamageNumbers()") == "10" && b.Get("WatchedDamageNumbers()").empty(),
+              "el anfitrion mira 10 de dano remoto y el invitado no lo cuenta dos veces");
+        Wait(0.15);
+        const int guestFlashes = Number(b, "WatchedFlashes()"), guestShakes = Number(b, "WatchedShakes()");
         before = b.Get("FoeList()");
         a.Do("Hit(1, 10)");
         check(Until(1.5, [&] { return b.Get("FoeList()") != before && SameFoes(); }),
               "y el del anfitrion tambien: " + a.Get("FoeList()") + "  //  " + b.Get("FoeList()"));
+        check(Number(b, "WatchedFlashes()") == guestFlashes + 1, "golpe del anfitrion destella una vez en invitado");
+        check(b.Get("WatchedDamageNumbers()") == "10" && Number(b, "WatchedShakes()") == guestShakes + 1,
+              "el invitado ve el impacto y 10 de dano remoto");
+        const int guestProtectedFlashes = Number(b, "WatchedFlashes()");
+        a.Do("ProtectWatchedFoe() DamageWatchedFoe(1)");
+        check(Until(2, [&] { return SameFoes(); }) && Number(b, "WatchedFlashes()") == guestProtectedFlashes && b.Get("WatchedDamageNumbers()") == "10",
+              "una reduccion recibida con invulnerabilidad no destella");
+        a.Do("UnprotectWatchedFoe()");
+        Wait(0.15);
+        StatusEffects();
+        a.Do("ArmorWatchedFoe(8)");
+        check(Until(2, [&] { return SameFoes(); }), "la armadura nueva llega al invitado");
+        Wait(0.15);
+        const int beforeSplit = Number(b, "WatchedFlashes()");
+        const std::string beforeSplitNumbers = b.Get("WatchedDamageNumbers()");
+        a.Do("ArmorWatchedFoe(0) DamageWatchedFoe(4)");
+        check(Until(2, [&] { return SameFoes(); }) && Number(b, "WatchedFlashes()") == beforeSplit + 1 &&
+                  b.Get("WatchedDamageNumbers()") == beforeSplitNumbers + ",12",
+              "armadura y vida se muestran como un solo golpe de 12");
+        const int beforeLethal = Number(b, "WatchedFlashes()");
+        a.Do("Hit(1, 9999)");
+        check(Until(2, [&] { return b.Is("WatchedFoeIsDead()"); }) && Number(b, "WatchedFlashes()") == beforeLethal,
+              "una muerte remota no genera flash de golpe");
         Wait(2.5);
         check(Apart() < 120, "caminan igual en los dos: a " + std::to_string(Apart()) + " de distancia");
         if (!check(Fight(25, 45), "ganan juntos y se abren las puertas de los dos: " + State()))
@@ -272,6 +364,58 @@ struct Fights {
         check(Until(12, [&] { return Number(a, "FoeCount()") > 1 && Number(a, "FoeCount()") == Number(b, "FoeCount()"); }) || Explain(), "con los mismos enemigos");
         if (!check(Fight(25, 30), "termina para los dos: " + State()))
             return;
+
+        // Trampas deterministas: RandomizeTrapTypes elige el mismo tipo en los dos.
+        a.Do("GetMapThingsByType = function() return {} end RandomizeTrapTypes(CurrentRun.CurrentRoom, { TrapOptions = { 'TrapPad', 'TrapFissure', 'SpikeTrap' }, FractionMin = 0.5, FractionMax = 0.8 })");
+        b.Do("GetMapThingsByType = function() return {} end RandomizeTrapTypes(CurrentRun.CurrentRoom, { TrapOptions = { 'TrapPad', 'TrapFissure', 'SpikeTrap' }, FractionMin = 0.5, FractionMax = 0.8 })");
+        check(a.Get("CurrentRun.CurrentRoom.TrapType") == b.Get("CurrentRun.CurrentRoom.TrapType") && a.Get("CurrentRun.CurrentRoom.TrapType") != "nil",
+              "trampas sincronizadas: " + a.Get("CurrentRun.CurrentRoom.TrapType") + " / " + b.Get("CurrentRun.CurrentRoom.TrapType"));
+
+        // Cofre de desafio (Infernal Trove): si el anfitrion lo activa, se activa tambien en el invitado.
+        a.Do("CurrentRun.CurrentRoom.ChallengeSwitch = { ObjectId = SpawnObstacle({ Name = 'BlankObstacle', DestinationId = 40000 }) } CurrentRun.CurrentRoom.ChallengeEncounter = { Name = 'TimeChallengeTartarus', Completed = false }");
+        b.Do("CurrentRun.CurrentRoom.ChallengeSwitch = { ObjectId = SpawnObstacle({ Name = 'BlankObstacle', DestinationId = 40000 }) } CurrentRun.CurrentRoom.ChallengeEncounter = { Name = 'TimeChallengeTartarus', Completed = false } ChallengeStarted = false local orig = StartChallengeEncounter StartChallengeEncounter = function(sw) ChallengeStarted = true CurrentRun.CurrentRoom.StartedChallengeEncounter = true end");
+        a.Do("CurrentRun.CurrentRoom.StartedChallengeEncounter = true");
+        check(Until(2, [&] { return b.Is("ChallengeStarted"); }), "cofre de desafio (Infernal Trove) sincronizado al invitado");
+        a.Do("CurrentRun.CurrentRoom.ChallengeEncounter.Completed = true");
+        b.Do("CurrentRun.CurrentRoom.ChallengeEncounter.Completed = true");
+    }
+
+    // Los premios de historia y el avance de Cerbero los decide y guarda el juego local.
+    void StoryAndStyx() {
+        a.Do("Combat = false"); b.Do("Combat = false");
+        const auto enter = [&](const char *room) {
+            if (!Until(5, ready)) return false;
+            const int x = arrivals(a), y = arrivals(b);
+            if (!a.Do(std::string("SetStoryDoor('") + room + "') Use(1)") || !b.Do("Use(2)")) return false;
+            return Until(7, [&] { return arrivals(a) > x && arrivals(b) > y; })
+                && a.Get("CurrentRun.CurrentRoom.Name") == room && b.Get("CurrentRun.CurrentRoom.Name") == room;
+        };
+        if (!check(enter("A_Story01"), "los dos llegan a la sala de Sisifo: " + State())) return;
+        const char *meta = "GameState.Resources.MetaPoints or 0";
+        const int ma = Number(a, meta), mb = Number(b, meta);
+        const int left = Number(a, "StoryMetaReward(11)");
+        check(left > 0 && Until(2, [&] { return Number(a, meta) == ma + left; }) && Number(b, meta) == mb,
+              "la oscuridad de Sisifo cambia solo los recursos del jugador que la recoge");
+        const int right = Number(b, "StoryMetaReward(19)");
+        check(right > 0 && Until(2, [&] { return Number(b, meta) == mb + right; }) && Number(a, meta) == ma + left,
+              "el otro recoge y conserva su propia recompensa, no la del anfitrion");
+        for (const char *room : {"B_Story01", "C_Story01"}) {
+            if (!check(enter(room), std::string("los dos llegan a ") + room + ": " + State())) return;
+            check(a.Is("StoryFightReward()") && b.Is("StoryFightReward()"),
+                  std::string(room) + ": el premio llama a la mejora de la partida local");
+        }
+        if (!check(enter("RoomSecret01"), "los dos llegan a la sala de Caos: " + State())) return;
+        check(a.Is("CurrentRun.CurrentRoom.RewardStoreName == 'Secrets'") && b.Is("CurrentRun.CurrentRoom.RewardStoreName == 'Secrets'")
+                  && Number(a, meta) == ma + left && Number(b, meta) == mb + right,
+              "Caos conserva su tienda de recompensas y el saldo de la partida no se copia");
+        if (!check(enter("D_Hub"), "los dos llegan al centro de Estigia: " + State())) return;
+        check(!a.Is("StyxSackAvailable()") && !b.Is("StyxSackAvailable()"), "Cerbero no abre el paso antes del saco");
+        if (!check(enter("D_Reprieve01"), "los dos llegan al rincon del saco: " + State())) return;
+        check(a.Do("PickUpStyxSack()") && b.Do("PickUpStyxSack()"), "los dos recogen su saco");
+        a.Do("for _, room in pairs(CurrentRun.RoomHistory) do if room.Name == 'D_Hub' then room.Store = room.Store or { StoreOptions = {} } end end");
+        b.Do("for _, room in pairs(CurrentRun.RoomHistory) do if room.Name == 'D_Hub' then room.Store = room.Store or { StoreOptions = {} } end end");
+        if (!check(enter("D_Hub"), "los dos regresan al centro de Estigia: " + State())) return;
+        check(a.Is("UnlockStyxExit()") && b.Is("UnlockStyxExit()"), "la linea de Cerbero habilita la puerta real de Hades en cada juego");
     }
 
     void Leave() {
@@ -334,9 +478,38 @@ struct Fights {
             if (!check(Enter(room) && Until(8, [&] { return Number(a, "FoeCount()") > 0 && Number(b, "FoeCount()") > 0; }),
                        std::string(room) + ": " + State()))
                 return;
+            // Sincronizacion de Pacto de Castigo (EM4 + Forced Overtime) y proteccion de invulnerabilidad de jefe.
+            if (std::string(room) == "B_Boss01") {
+                a.Do("GameState.MetaUpgrades.BossDifficultyShrineUpgrade = 4 GameState.MetaUpgrades.EnemySpeedShrineUpgrade = 2 BuildMetaupgradeCache()");
+                b.Do("GameState.MetaUpgrades.BossDifficultyShrineUpgrade = 0 GameState.MetaUpgrades.EnemySpeedShrineUpgrade = 0 BuildMetaupgradeCache()");
+                Wait(0.4);
+                check(Number(b, "GetNumMetaUpgrades('BossDifficultyShrineUpgrade')") == 0 && Number(b, "GetNumMetaUpgrades('EnemySpeedShrineUpgrade')") == 0,
+                      "por defecto el invitado mantiene su propio Pacto de Castigo");
+                b.Do("Mod('Look').Set('SyncPact', true)");
+                check(Until(2, [&] { return Number(b, "GetNumMetaUpgrades('BossDifficultyShrineUpgrade')") == 4 && Number(b, "GetNumMetaUpgrades('EnemySpeedShrineUpgrade')") == 2; }),
+                      "con la opcion activa, el Pacto del anfitrion (EM4 + FO2) se sincroniza sin tocar el guardado");
+                check(Number(b, "GameState.MetaUpgrades.BossDifficultyShrineUpgrade") == 0, "el guardado del invitado queda intacto");
+                b.Do("Mod('Look').Set('SyncPact', false)");
+                check(Until(2, [&] { return Number(b, "GetNumMetaUpgrades('BossDifficultyShrineUpgrade')") == 0; }),
+                      "al desactivar la opcion, el invitado vuelve a su propio Pacto");
+                // Si el jefe del invitado queda invulnerable por desfase cuando el dueno ya es vulnerable, se destraba.
+                b.Do("for _, e in pairs(ActiveEnemies) do if e.IsBoss then SetUnitInvulnerable(e, 'StalePhaseLock') end end");
+                check(Until(2.5, [&] { return b.Is("(function() for _, e in pairs(ActiveEnemies) do if e.IsBoss and e.InvulnerableFlags and e.InvulnerableFlags.StalePhaseLock then return false end end return true end)()"); }),
+                      "guardia de proteccion destraba invulnerabilidad atascada del jefe");
+                a.Do("GameState.MetaUpgrades.BossDifficultyShrineUpgrade = 0 GameState.MetaUpgrades.EnemySpeedShrineUpgrade = 0 BuildMetaupgradeCache()");
+            }
             const bool won = Fight(45, damage);
             if (!check(won, std::string(room) + " vencido por los dos: " + State()))
                 return;
+            if (std::string(room) == "D_Boss01") {
+                check(a.Is("Mod('SameRoom').IsEnding('E_Intro') and Mod('SameRoom').IsEnding('E_Story01') and Mod('SameRoom').IsEnding('Return01') and not Mod('SameRoom').IsEnding('D_Boss01')"),
+                      "salas de superficie y final reconocidas como individuales");
+                a.Do("local prev = CurrentRun.CurrentRoom.Encounter CurrentRun.CurrentRoom.Encounter = { Name = 'BossHadesPeaceful' } _G._hcoPeacefulFight = Mod('SameRoom').Fight('D_Boss01') CurrentRun.CurrentRoom.Encounter = prev");
+                check(a.Is("_G._hcoPeacefulFight == false"), "BossHadesPeaceful (10mo escape) no comparte combate con el amigo");
+                a.Do("CurrentRun.CurrentRoom.Name = 'E_Intro'");
+                check(Until(2, [&] { return !a.Is("FriendVisible()"); }), "en superficie (E_Intro) el amigo se oculta para evitar bloqueos");
+                a.Do("CurrentRun.CurrentRoom.Name = 'D_Boss01'");
+            }
         }
     }
 
@@ -385,7 +558,7 @@ struct Fights {
         b.Do("thread(RerollBoons)");
         Wait(0.6);
         check(b.Is("BoonsReady()") && b.Is("HasRevive()"), "y sigue ahi al cambiar las opciones");
-        b.Do("PressRevive()");
+        check(Until(2, [&] { return b.Is("PressReviveWithPad()"); }), "el mando alcanza el boton y activa la opcion por el menu real");
         check(Until(3, [&] { return !a.Is("Mod('OwnRun').Spectating"); }) && a.Is("CurrentRun.Hero.Health == math.floor(CurrentRun.Hero.MaxHealth / 2)"),
               "revive con la mitad de la vida: " + a.Get("CurrentRun.Hero.Health .. '/' .. CurrentRun.Hero.MaxHealth"));
         check(a.Is("math.abs(Hero.X) < 3000") && Until(3, [&] { return b.Is("FriendVisible()"); }), "al lado del amigo, y se vuelven a ver");

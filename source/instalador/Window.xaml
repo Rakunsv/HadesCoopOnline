@@ -109,7 +109,7 @@
     <Grid>
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <TextBlock x:Name="ReaderTitle" FontFamily="Palatino Linotype" FontSize="32" Foreground="#FFD36B" TextAlignment="Center" Margin="48,24,48,10"/>
-      <ScrollViewer x:Name="ReaderScroll" Grid.Row="1" Margin="90,0,80,0" VerticalScrollBarVisibility="Auto" Focusable="True" FocusVisualStyle="{x:Null}">
+      <ScrollViewer x:Name="ReaderScroll" AutomationProperties.AutomationId="ReaderScroll" Grid.Row="1" Margin="90,0,80,0" VerticalScrollBarVisibility="Auto" Focusable="True" FocusVisualStyle="{x:Null}">
         <StackPanel x:Name="ReaderText" MaxWidth="690" HorizontalAlignment="Left" Margin="0,0,20,0"/>
       </ScrollViewer>
       <Button x:Name="ReaderClose" Grid.Row="2" Content="Volver" Style="{StaticResource Main}" HorizontalAlignment="Center" Margin="0,14,0,20"/>

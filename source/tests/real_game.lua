@@ -100,7 +100,34 @@ function MainMenuAPIAddGamemode(name, handler) Gamemodes[name] = handler end
 function MainMenuOpenProfiles() end
 function OnActivationFinished(args) ActivationHandler = args[1] end
 function OnSpawn(args) SpawnHandler = args[1] end
-function OnPreThingCreation(args) table.insert(handlers, args[1]) end
+local projectileDeathHandlers = {}
+function OnProjectileDeath(args) table.insert(projectileDeathHandlers, args[2] or args[1]) end
+function SimulateProjectileDeath(projectile, weapon, x, y, source)
+    local players = loaded[TN_DIR .. "/CoopPlayers.lua"]
+    local attacker = source ~= 0 and players.GetHero(source or 1) or nil
+    local args = { name = projectile, WeaponName = weapon, AttackerTable = attacker, LocationX = x, LocationY = y }
+    for _, handler in ipairs(projectileDeathHandlers) do handler(args) end
+end
+EffectApplyHandlers, EffectClearedHandlers, EffectStackDecreaseHandlers = {}, {}, {}
+local lateStatusRegistrations = 0
+local function RegisterStatusHandler(handlers, args)
+    local _, main = coroutine.running()
+    if not main then lateStatusRegistrations = lateStatusRegistrations + 1 end
+    table.insert(handlers, args[2] or args[1])
+end
+function OnEffectApply(args) RegisterStatusHandler(EffectApplyHandlers, args) end
+function OnEffectCleared(args) RegisterStatusHandler(EffectClearedHandlers, args) end
+function OnEffectStackDecrease(args) RegisterStatusHandler(EffectStackDecreaseHandlers, args) end
+function StatusHandlerCount()
+    return string.format("%d,%d,%d/%d", #EffectApplyHandlers, #EffectClearedHandlers, #EffectStackDecreaseHandlers, lateStatusRegistrations)
+end
+function OnPreThingCreation(args)
+    local handler = args[1]
+    table.insert(handlers, function(...)
+        local ok, reason = coroutine.resume(coroutine.create(handler), ...)
+        if not ok then error(reason, 0) end
+    end)
+end
 function OnAnyLoad(args)
     local handler = args[2] or args[1]
     -- El de RoomManager es StartRoom entero, que necesita al motor. Arrive hace la parte que importa.
@@ -248,6 +275,7 @@ function Press(key)
     return Answer("Ids", piece.Id)
 end
 function PressControl(name) return Answer("Names", name) end
+function PressFocusedButton() return Hovered and Answer("Ids", Hovered) end
 function PressId(id) return Answer("Ids", id) end
 function TextOf(key) local piece = Piece(key) return piece and Texts[piece.Id] end
 function HoveredKey()
@@ -304,7 +332,14 @@ function DashOf(who, property) return GetWeaponDataValue({ Id = who == "yo" and 
 Arts = {}
 function SetAnimation(args) if type(args.Name) == "string" and args.Name:find("^Hco") then Arts[args.Name] = true end end
 Effects = {}
-function CreateAnimation(args) if IsFriendUnit(args.DestinationId) and args.Name then Effects[args.Name] = true end end
+ImpactAnimations = {}
+function CreateAnimation(args)
+    if IsFriendUnit(args.DestinationId) and args.Name then Effects[args.Name] = true end
+    if args.Name == "DionysusCloudB" or args.Name == "DionysusCloudBEnd" or args.Name == "DemeterSpinIn" or args.Name == "GuanYuFirecrackers" then
+        local at = GetLocation({ Id = args.DestinationId })
+        if at then table.insert(ImpactAnimations, string.format("%s@%.0f,%.0f", args.Name, at.X, at.Y)) end
+    end
+end
 
 function CoopGetPlayersCount() return 2 end
 function CoopCreatePlayerUnit() FakeSetUnit(true) return FRIEND end
@@ -521,6 +556,15 @@ function OutlineStrength(who)
     return o and string.format("%.2f/%.2f", o.Thickness, o.Opacity) or "nada"
 end
 function FriendVisible(number) return (Alpha[FriendUnit(number)] or 1) > 0 and FakeUnitExists(FriendUnit(number)) end
+function WithMissingHealthUi()
+    local anchors, pending = EnemyHealthDisplayAnchors, CombatPresentationDeferredHealthBars
+    EnemyHealthDisplayAnchors = nil
+    CombatPresentationDeferredHealthBars = { { { ObjectId = 123 }, 1 } }
+    local updated = pcall(UpdateHealthBar, { ObjectId = 123 }, 0, { Force = true })
+    local flushed = pcall(DeferredCombatPresentation)
+    HealthUiSafe = updated and flushed and next(CombatPresentationDeferredHealthBars) == nil
+    EnemyHealthDisplayAnchors, CombatPresentationDeferredHealthBars = anchors, pending
+end
 function FriendLook(number)
     local hero, names = Base("CoopPlayers.lua").GetHero(number or 2), {}
     for name in pairs(hero.TraitDictionary) do table.insert(names, name) end
@@ -570,6 +614,166 @@ function CharonPrompt()
     return id and Texts[id] or "sin cartel"
 end
 -- Lo que hay de mas en la sala, y donde.
+function DynamicWeaponNumbers(descending)
+    -- Cada llamada carga el catalogo y la tabla numerica en un entorno nuevo. Forzamos
+    -- dos ordenes de iteracion aunque Lua repita la semilla de sus tablas en la prueba.
+    local function OrderedPairs(t)
+        local keys = {}
+        for k in pairs(t) do table.insert(keys, k) end
+        table.sort(keys, function(a, b)
+            if descending then return tostring(a) > tostring(b) end
+            return tostring(a) < tostring(b)
+        end)
+        local i = 0
+        return function()
+            i = i + 1
+            local k = keys[i]
+            if k ~= nil then return k, t[k] end
+        end
+    end
+    local weapons = { "TestA", "Test_", "Testa", "Testab", "Testz" }
+    local env = setmetatable({ WeaponData = {}, WeaponSets = {}, EnemyData = {}, TraitData = {}, pairs = OrderedPairs }, { __index = _G })
+    env._G = env
+    for _, name in ipairs(weapons) do
+        env.WeaponData[name] = {}
+        env.TraitData[name] = { PropertyChanges = { { WeaponNames = { name, name } } } }
+    end
+    env.WeaponData.SwordTestEnemy = { IsEnemyWeapon = true }
+    env.TraitData.Enemy = { WeaponName = "SwordTestEnemy" }
+    env.ModRequire = function() return {} end
+    local effects = assert(loadfile(MOD_DIR .. "/FriendEffects.lua", "t", env))()
+    assert(table.concat(effects.DynamicWeapons(), ",") == table.concat(weapons, ","), "orden de bytes y sin armas enemigas o duplicadas")
+    local function Ignore() end
+    local ids = {}
+    local hero = { ObjectId = 1 }
+    env.ModRequire = function(name)
+        if name == "FriendEffects.lua" then return effects end
+        if name:find("CoopPlayers", 1, true) then return { GetHero = function() return hero end, InitCoopUnit = Ignore } end
+        return {}
+    end
+    for _, event in ipairs({ "OnWeaponCharging", "OnWeaponFired", "OnWeaponChargeCanceled" }) do env[event] = Ignore end
+    env.FireWeaponFromUnit, env.PrintUtil = Ignore, Ignore
+    env.HcoTime = function() return 1 end
+    env.GetLocation = function() return { X = 0, Y = 0 } end
+    env.GetAngle = function() return 0 end
+    env.HcoAction = function(kind, id) assert(kind == 5) ids[#ids + 1] = id end
+    assert(loadfile(MOD_DIR .. "/Puppet.lua", "t", env))().Install()
+    for _, name in ipairs(weapons) do env.FireWeaponFromUnit({ Weapon = name, Id = 1 }) end
+    assert(#ids == #weapons and ids[1] > 0 and ids[#ids] <= 2000)
+    for i = 2, #ids do assert(ids[i] == ids[i - 1] + 1) end
+    return table.concat(ids, ",")
+end
+
+function LocalExtraUnlocks(unlocked)
+    local room = {
+        WellShopRequirements = { RequiredCosmetics = { "HcoTestWell" } },
+        ChallengeSwitchRequirements = { RequiredCosmetics = { "HcoTestTrove" } },
+        FishingPointRequirements = { RequiredCosmetics = { "FishingUnlockItem" } },
+        WellShopChanceSuccess = true, ChallengeChanceSuccess = true, FishingPointChanceSuccess = true,
+    }
+    local cosmetics = GameState.Cosmetics
+    GameState.Cosmetics = unlocked and { HcoTestWell = true, HcoTestTrove = true, ChallengeSwitches1 = true, FishingUnlockItem = true } or {}
+    local ok, result = pcall(function()
+        Mod("Extras").Apply(room, 1 + 4 + 16 + 128)
+        return table.concat({ tostring(room.ForceWellShop == true), tostring(room.ForceChallengeSwitch == true), tostring(room.ForceFishing == true) }, ",")
+    end)
+    GameState.Cosmetics = cosmetics
+    if not ok then error(result) end
+    return result
+end
+
+function StoryMetaReward(amount)
+    local room = CurrentRun.CurrentRoom
+    assert(room.Name == "A_Story01")
+    local source = { ObjectId = 40000, MetaPointMin = amount, MetaPointMax = amount }
+    local create = CreateConsumableItem
+    local reward
+    CreateConsumableItem = function(...)
+        reward = create(...)
+        return reward
+    end
+    local ok, problem = pcall(SisyphusMetaPoints, source, {})
+    CreateConsumableItem = create
+    assert(ok, problem)
+    assert(reward and reward.AddResources.MetaPoints > 0)
+    reward.IgnorePurchase = true
+    thread(PurchaseConsumableItem, CurrentRun, reward, {})
+    return reward.AddResources.MetaPoints
+end
+
+function StoryFightReward()
+    local room = CurrentRun.CurrentRoom
+    local a, b, c, d = EurydicePreBuffPresentation, EurydicePostBuffPresentation, PatroclusPreBuffPresentation, PatroclusPostBuffPresentation
+    local function Quiet() end
+    EurydicePreBuffPresentation, EurydicePostBuffPresentation, PatroclusPreBuffPresentation, PatroclusPostBuffPresentation = Quiet, Quiet, Quiet, Quiet
+    local ok, result = pcall(function()
+        if room.Name == "B_Story01" then
+            local boost, count = AddSuperRarityBoost, 0
+            AddSuperRarityBoost = function() count = count + 1 end
+            local applied, problem = pcall(EurydiceBuff, {}, { BuffFutureRarity = true })
+            AddSuperRarityBoost = boost
+            assert(applied, problem)
+            return count == 1
+        elseif room.Name == "C_Story01" then
+            local add, count = AddLastStand, 0
+            AddLastStand = function() count = count + 1 end
+            local applied, problem = pcall(PatroclusBuff, {}, { LastStand = {} })
+            AddLastStand = add
+            assert(applied, problem)
+            return count == 1
+        end
+        return false
+    end)
+    EurydicePreBuffPresentation, EurydicePostBuffPresentation, PatroclusPreBuffPresentation, PatroclusPostBuffPresentation = a, b, c, d
+    assert(ok, result)
+    return result
+end
+
+function StyxSackAvailable()
+    local lines = EnemyData.NPC_Cerberus_Field_01.InteractTextLineSets.CerberusBossDoorUnlock01
+    return IsGameStateEligible(CurrentRun, lines), lines[1].PostLineFunctionArgs
+end
+
+function SetStoryDoor(name)
+    SetDoor(name)
+    local room = Door(1).Room
+    if room.ForcedReward then
+        room.ChosenRewardType, room.ForceLootName = room.ForcedReward, nil
+    elseif room.ForcedRewardStore then
+        room.RewardStoreName = room.ForcedRewardStore
+        room.ChosenRewardType = room.ForcedRewardStore == "Secrets" and "TrialUpgrade" or room.ChosenRewardType
+        room.ForceLootName = nil
+    end
+end
+
+function PickUpStyxSack()
+    local room = CurrentRun.CurrentRoom
+    assert(room.Name == "D_Reprieve01")
+    local item
+    for _, event in ipairs(room.StartUnthreadedEvents or {}) do
+        if event.FunctionName == "SpawnConsumables" then SpawnConsumables(room, event.Args) end
+    end
+    for id, consumable in pairs(ActivatedObjects) do
+        if consumable.Name == "CerberusKey" then
+            item = consumable
+            ActivatedObjects[id] = nil
+            break
+        end
+    end
+    assert(item, "no hay saco en el rincon")
+    item.IgnorePurchase = true
+    thread(PurchaseConsumableItem, CurrentRun, item, {})
+end
+
+function UnlockStyxExit()
+    local eligible, args = StyxSackAvailable()
+    assert(eligible and CurrentRun.CurrentRoom.Name == "D_Hub")
+    local door = { ObjectId = args.DoorId, Name = "PuertaHades", ForceRoomName = "D_Boss01", IsDefaultDoor = true }
+    MapState.ActiveObstacles[door.ObjectId] = door
+    UnlockDoor(nil, args)
+    return door.ReadyToUse and door.Room.Name == "D_Boss01"
+end
+
 function ExtrasHere()
     local room, out = CurrentRun.CurrentRoom, {}
     for _, key in ipairs({ "WellShop", "SellTraitShop", "ChallengeSwitch" }) do
@@ -638,8 +842,80 @@ end
 
 -- Empezar de nuevo y alcanzar al amigo en cada sala del juego, conozca yo o no lo que hay adentro.
 -- El reloj es de mentira: no hace falta esperar. Devuelve cuantas salas y la lista de las que fallaron.
+function SetPactLevel(level)
+    local name = "BossDifficultyShrineUpgrade"
+    GameState.MetaUpgrades[name] = level
+    CurrentRun.MetaUpgradeCache = CurrentRun.MetaUpgradeCache or {}
+    CurrentRun.MetaUpgradeCache[name] = level
+end
+function SavedPactLevel() return GameState.MetaUpgrades.BossDifficultyShrineUpgrade end
+function PactLevel() return GetNumMetaUpgrades("BossDifficultyShrineUpgrade", { UnModified = true }) end
+
+function SetJoinTestRoom(name, depth)
+    local room = CreateRoom(RoomData[name], {})
+    room.HcoDepth, room.Flipped = depth, false
+    CurrentRun.CurrentRoom = room
+    Arrive()
+end
+
+function SaveJoinTestRoom()
+    local function copy(name)
+        local f = assert(io.open(MOD_DIR .. "/" .. name, "rb"))
+        local contents = f:read("*a"); f:close()
+        local target = MOD_DIR:gsub("2[/\\\\]HcoOnline$", "2-restart/HcoOnline")
+        local out = assert(io.open(target .. "/" .. name, "wb")); out:write(contents); out:close()
+    end
+    copy("hco-reconnect.txt")
+    local f = assert(io.open(MOD_DIR:gsub("2[/\\\\]HcoOnline$", "2-restart/HcoOnline") .. "/test-checkpoint.txt", "w"))
+    f:write("A_Combat10\n2"); f:close()
+end
+function LoadJoinTestRoom()
+    local f = assert(io.open(MOD_DIR .. "/test-checkpoint.txt", "r"))
+    local name, depth = f:read("*l", "*n"); f:close()
+    Combat = true
+    SetJoinTestRoom(name, depth)
+end
+
+function TestSurfaceWalk()
+    local oldRun, oldWait, oldStop, oldDistance, oldTeleport = CurrentRun, wait, Stop, GetDistance, Teleport
+    local oldLocation, oldBlock, oldUnblock, oldNotify = GetLocation, AddInputBlock, RemoveInputBlock, NotifyWithinDistance
+    local oldHide, oldFade, oldThread = HideCombatUI, FullScreenFadeInAnimation, thread
+    local result = true
+    for _, entrance in ipairs({ RoomEntranceE_Intro, RoomEntranceSurface }) do
+        for _, distance in ipairs({ 15, 1000 }) do
+            local room = { HeroEndPoint = 123450, CameraEndPoint = 123451, IntroSequenceDuration = 3 }
+            local run = { CurrentRoom = room, Hero = { ObjectId = ME } }
+            CurrentRun = run
+            local moved, unblocked, timed = false, false, false
+            HideCombatUI, FullScreenFadeInAnimation, thread = function() end, function() end, function() end
+            wait = function() end
+            Stop = function() end
+            GetDistance = function() return distance end
+            GetLocation = function() return { X = 10, Y = 10 } end
+            Teleport = function(args) moved = args.Id == ME and args.DestinationId == room.HeroEndPoint end
+            AddInputBlock = function() end
+            RemoveInputBlock = function(args) unblocked = args.Name == "MoveHeroToRoomPosition" end
+            local co = coroutine.create(function() entrance(run, room) end)
+            local ok, yielded = coroutine.resume(co)
+            if ok and type(yielded) == "table" and yielded.event == "WithinDistance123450" then
+                timed = true
+                ok, yielded = coroutine.resume(co)
+            end
+            if not ok then print(tostring(yielded)) end
+            result = result and ok and timed and unblocked and (moved == (distance > 30))
+        end
+    end
+    CurrentRun, wait, Stop, GetDistance, Teleport = oldRun, oldWait, oldStop, oldDistance, oldTeleport
+    GetLocation, AddInputBlock, RemoveInputBlock, NotifyWithinDistance = oldLocation, oldBlock, oldUnblock, oldNotify
+    HideCombatUI, FullScreenFadeInAnimation, thread = oldHide, oldFade, oldThread
+    return result
+end
+
 function FollowEverywhere(from)
     local realPeer, time, failed, count, own, names = HcoPeer, from, {}, 0, 0, {}
+    local cosmetics = GameState.Cosmetics
+    GameState.Cosmetics = DeepCopyTable(cosmetics or {})
+    GameState.Cosmetics.TartarusReprieve, GameState.Cosmetics.AsphodelReprieve, GameState.Cosmetics.ElysiumReprieve = true, true, true
     for name, data in pairs(RoomData) do
         local set = data.RoomSetName
         if data.Name == name and (set == "Tartarus" or set == "Asphodel" or set == "Elysium" or set == "Styx" or set == "Secrets")
@@ -692,6 +968,7 @@ function FollowEverywhere(from)
         end
     end
     HcoPeer = realPeer
+    GameState.Cosmetics = cosmetics
     return count .. " salas, " .. own .. " con la recompensa de mi puerta, fallaron " .. #failed .. ":\n    " .. table.concat(failed, "\n    ")
 end
 

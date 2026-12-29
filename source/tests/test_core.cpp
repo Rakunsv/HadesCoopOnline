@@ -111,7 +111,7 @@ static void TestSession() {
 
 #include "test_boons.h"
 
-static HeroAction Act(uint32_t id, uint32_t t, ActionKind kind = ActionKind::Fire, uint8_t weapon = 1, float angle = 0) {
+static HeroAction Act(uint32_t id, uint32_t t, ActionKind kind = ActionKind::Fire, uint16_t weapon = 1, float angle = 0) {
     HeroAction a;
     a.id = id, a.timeMs = t, a.kind = static_cast<uint8_t>(kind), a.weapon = weapon, a.angle = angle;
     return a;
@@ -150,9 +150,24 @@ static void TestActions() {
     reject(35, 1);
     constexpr size_t first = kHeaderSize;
     reject(first + 10, 0);              // tipo de accion que no existe
-    reject(first + 10, 7);
-    reject(first + 11, 0);              // arma que no existe
-    reject(first + 11, kMaxWeapon + 1);
+    reject(first + 10, 10);
+    reject(first + 11, 1);              // byte reservado
+    reject(first + 12, 0);              // arma que no existe
+    {
+        HeroState bad = s;
+        bad.actions[0].weapon = kMaxWeapon + 1;
+        CHECK(Encode(bad, b) == 0);
+        HeroState ext = With(Make(1, 5000, 100, 200), {Act(1, 4995, ActionKind::Release, 512, 45), Act(2, 5000, ActionKind::ProjectileDeath, kMaxWeapon, 180)});
+        CHECK(Encode(ext, b) == kStateSize && Decode(b, kStateSize, out));
+        CHECK(out.actions[0].kind == static_cast<uint8_t>(ActionKind::Release) && out.actions[0].weapon == 512);
+        CHECK(out.actions[1].kind == static_cast<uint8_t>(ActionKind::ProjectileDeath) && out.actions[1].weapon == kMaxWeapon);
+        HeroState object = With(Make(1, 5000, 100, 200), {Act(1, 4995, ActionKind::RoomObject, 2, 0)});
+        CHECK(Encode(object, b) == kStateSize && Decode(b, kStateSize, out));
+        CHECK(out.actions[0].kind == static_cast<uint8_t>(ActionKind::RoomObject) && out.actions[0].weapon == 2);
+        object.actions[0].weapon = 4;
+        CHECK(Encode(object, b) == 0);
+        Encode(s, b);
+    }
     reject(first + 5, 0);               // accion de hace demasiado
     reject(first, 9);                   // desordenadas
     CHECK(Encode(With(Make(1, 5000, 0, 0), {Act(1, 5001)}), b) == 0); // del futuro

@@ -283,7 +283,9 @@ struct Party {
         const std::string factor = g_pcs[0].Get("(function() for id, e in pairs(ActiveEnemies) do if e.RequiredKill and EnemyData[e.Name] and EnemyData[e.Name].MaxHealth then "
                                                 "return string.format('%.2f', e.MaxHealth / EnemyData[e.Name].MaxHealth) end end end)()");
         check(factor == (g_pcs.size() == 3 ? "2.50" : "3.25"), "con mas vida porque somos " + Num(static_cast<int>(g_pcs.size())) + ": x" + factor);
-        SameAttacks(9);
+        // The generated foe can spend its first turn moving instead of attacking.
+        // Collect more samples without relaxing the agreement or target assertions.
+        SameAttacks(16);
         const std::string before = g_pcs[0].Get("FoeList()");
         g_pcs.back().Do("Hit(1, 10)");
         check(Until(2, [&] { return g_pcs[0].Get("FoeList()") != before && SameFoes(); }), "el golpe de uno le baja la vida en todos: " + State());
@@ -304,7 +306,7 @@ struct Party {
         Until(5, Ready);
         healer.Do("thread(OpenBoons, 'ZeusUpgrade')");
         check(Until(3, [&] { return healer.Is("BoonsReady() and HasRevive()"); }), "cualquiera puede revivirlo con una bendicion");
-        healer.Do("PressRevive()");
+        check(Until(2, [&] { return healer.Is("PressReviveWithPad()"); }), "el mando elige revivir tambien con varios amigos");
         check(Until(4, [&] { return !dead.Is("Mod('OwnRun').Spectating") && Sees(g_pcs[0], dead) && Sees(healer, dead); }) && !g_pcs[0].Is("Shown('murió')"), "revive, y todos lo vuelven a ver");
         dead.Do("Still = false");
 

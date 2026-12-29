@@ -211,6 +211,21 @@ function GetIdsByType(args)
 end
 function GetInactiveIdsByType(args) return OfType(List(args.Name, args.Names), true) end
 function GetName(args) return Units[args.Id] and Units[args.Id].Name end
+local originalIdsByType = GetIdsByType
+function GetIdsByType(args)
+    if args.Name == "TartarusPillarBase04" then
+        local ids = {}
+        for id, unit in pairs(Units) do
+            if unit.Name == args.Name then ids[#ids + 1] = id end
+        end
+        return ids
+    end
+    return originalIdsByType(args)
+end
+local originalIdExists = IdExists
+function IdExists(args)
+    return Units[args.Id] ~= nil or (originalIdExists and originalIdExists(args)) or false
+end
 function IsAlive(args) return args.Id == ME or Alive(args.Id) or (ActiveEnemies[args.Id] or {}).Name == "NPC_Charon_01" end
 function GetClosestUnitOfType(args)
     local best, distance = 0, args.Distance or 100000
@@ -475,6 +490,74 @@ local function Foes()
     return list
 end
 function FoeCount() return #Foes() end
+function AddTestBreakable(id)
+    AddUnit(id, "Breakable", 1700, 900)
+    local object = DeepCopyTable(EnemyData.Breakable)
+    object.Name, object.ObjectId, object.Health, object.MaxHealth = "Breakable", id, 1, 1
+    object.InvulnerableFlags = {}
+    object.AmmoDropOnDeath = nil
+    ActiveEnemies[id] = object
+end
+function BreakTestObject(id)
+    local object = assert(ActiveEnemies[id])
+    Kill(object, { triggeredById = id, AttackerTable = CurrentRun.Hero, AttackerId = ME })
+end
+function TestObjectGone(id) return ActiveEnemies[id] == nil or ActiveEnemies[id].IsDead == true end
+function AddTestPillar(id)
+    AddUnit(id, "TartarusPillarBase04", 1800, 900)
+    local object = DeepCopyTable(ObstacleData.TartarusPillarBase04)
+    object.ObjectId = id
+    MapState.ActiveObstacles[id] = object
+    AttachLua({ Id = id, Table = object })
+end
+function BreakTestPillar(id)
+    local object = assert(MapState.ActiveObstacles[id])
+    DoReaction(object, object.ImpactReaction)
+end
+function TestPillarStage(id)
+    local states = CurrentRun.CurrentRoom.ObjectStates
+    return states and states[id] and states[id].SwapData or ""
+end
+
+local hitFlashes, remoteNumbers, remoteShakes = {}, {}, {}
+function Shake(args)
+    if args.Duration == 0.15 and ((args.Distance == 6 and args.Speed == 550) or (args.Distance == 10 and args.Speed == 650)) then
+        remoteShakes[args.Id] = (remoteShakes[args.Id] or 0) + 1
+    end
+end
+local displayDamageText = DisplayDamageText
+function DisplayDamageText(enemy, args)
+    if args.EffectName == "HcoRemoteDamage" then
+        assert(not enemy.SkipDamageText and args.IsCrit == false)
+        local numbers = remoteNumbers[enemy.ObjectId] or {}
+        remoteNumbers[enemy.ObjectId] = numbers
+        table.insert(numbers, tostring(args.DamageAmount))
+    end
+    return displayDamageText(enemy, args)
+end
+function Flash(args)
+    if args.ExpireAfterCycle and args.MaxFraction == 0 and
+        ((args.Speed == 0.85 and args.MinFraction == 0.7 and args.Duration == 0.15 and args.Color == Color.White)
+        or (args.Speed == 2 and args.MinFraction == 1 and args.Duration == 0.24 and args.Color == Color.ArmorFlashGold)) then
+        hitFlashes[args.Id] = (hitFlashes[args.Id] or 0) + 1
+    end
+end
+local watchedFoe
+function WatchFoeFlash(number)
+    watchedFoe = assert(Foes()[number])
+    hitFlashes[watchedFoe.ObjectId], remoteNumbers[watchedFoe.ObjectId], remoteShakes[watchedFoe.ObjectId] = 0, {}, 0
+end
+function WatchedFlashes() return hitFlashes[watchedFoe.ObjectId] or 0 end
+function WatchedShakes() return remoteShakes[watchedFoe.ObjectId] or 0 end
+function WatchedDamageNumbers() return table.concat(remoteNumbers[watchedFoe.ObjectId] or {}, ",") end
+function ProtectWatchedFoe() SetUnitInvulnerable(watchedFoe, "TestFlash") end
+function UnprotectWatchedFoe() SetUnitVulnerable(watchedFoe, "TestFlash") end
+function DamageWatchedFoe(amount) watchedFoe.Health = math.max(0, watchedFoe.Health - amount) end
+function ArmorWatchedFoe(amount)
+    watchedFoe.HealthBuffer = amount
+    watchedFoe.MaxHealthBuffer = math.max(watchedFoe.MaxHealthBuffer or 0, amount)
+end
+function WatchedFoeIsDead() return watchedFoe.IsDead or ActiveEnemies[watchedFoe.ObjectId] == nil end
 function WeaponsOnFloor()
     local count = 0
     for _ in pairs(dropped) do count = count + 1 end
@@ -515,6 +598,68 @@ end
 function HurtMe(amount)
     thread(Damage, CurrentRun.Hero, { AttackerName = "LightMelee", DamageAmount = amount, triggeredById = ME })
 end
+function TriggerStatus(number, effectName, stacks, duration)
+    local foes = Foes()
+    local enemy = foes[(number - 1) % math.max(1, #foes) + 1]
+    if not enemy then return false end
+    enemy.ActiveEffects = enemy.ActiveEffects or {}
+    local reapplied = enemy.ActiveEffects[effectName] ~= nil
+    enemy.ActiveEffects[effectName] = stacks or 1
+    if effectName == "DemeterSlow" then
+        enemy.Slowed = true
+        enemy.SpeedMultiplier = math.max(0.4, 1 - 0.04 * (stacks or 1))
+    elseif effectName == "Charm" then
+        enemy.Charmed = true
+    elseif effectName == "OnHitStun" or effectName == "FreezeStun" or effectName == "ArmorBreakStun" then
+        Stun(Units[enemy.ObjectId], duration or 0.5)
+    end
+    local args = { TriggeredByTable = enemy, triggeredById = enemy.ObjectId, EffectName = effectName, Stacks = stacks or 1, Duration = duration or 4.0, Reapplied = reapplied }
+    for _, fn in ipairs(EffectApplyHandlers or {}) do fn(args) end
+    return true
+end
+function ClearStatus(number, effectName)
+    local foes = Foes()
+    local enemy = foes[(number - 1) % math.max(1, #foes) + 1]
+    if not enemy then return false end
+    if enemy.ActiveEffects then enemy.ActiveEffects[effectName] = nil end
+    if effectName == "DemeterSlow" then enemy.Slowed = nil enemy.SpeedMultiplier = 1 end
+    if effectName == "Charm" then enemy.Charmed = false end
+    local args = { TriggeredByTable = enemy, triggeredById = enemy.ObjectId, EffectName = effectName, Exists = true, ElapsedTimeMultiplier = 1 }
+    for _, fn in ipairs(EffectClearedHandlers or {}) do fn(args) end
+    return true
+end
+function StatusDamage(number, effectName, amount)
+    local foes = Foes()
+    local enemy = foes[(number - 1) % math.max(1, #foes) + 1]
+    if not enemy then return false end
+    Damage(enemy, { AttackerTable = CurrentRun.Hero, AttackerId = ME, DamageAmount = amount, EffectName = effectName, triggeredById = enemy.ObjectId, TriggeredByTable = enemy })
+    return true
+end
+function FoeStatus(number, effectName)
+    local foes = Foes()
+    local enemy = foes[(number - 1) % math.max(1, #foes) + 1]
+    return enemy and enemy.ActiveEffects and enemy.ActiveEffects[effectName] or 0
+end
+function FoeHealth(number)
+    local foes = Foes()
+    local enemy = foes[(number - 1) % math.max(1, #foes) + 1]
+    return enemy and math.floor(enemy.Health + 0.5) or -1
+end
+function FoeSpeed(number)
+    local foes = Foes()
+    local enemy = foes[(number - 1) % math.max(1, #foes) + 1]
+    return enemy and (enemy.SpeedMultiplier or 1) or 1
+end
+function FoeCharmed(number)
+    local foes = Foes()
+    local enemy = foes[(number - 1) % math.max(1, #foes) + 1]
+    return enemy and enemy.Charmed == true
+end
+function FoeStunned(number)
+    local foes = Foes()
+    local enemy = foes[(number - 1) % math.max(1, #foes) + 1]
+    return enemy and not CanAttack({ Id = enemy.ObjectId })
+end
 -- El menu de una bendicion, con las funciones reales del juego.
 local loot
 function OpenBoons(name)
@@ -528,9 +673,32 @@ function HasRevive()
     local screen = ScreenAnchors.ChoiceScreen
     return screen ~= nil and screen.Components.HcoRevive ~= nil
 end
-function PressRevive()
-    local screen = ScreenAnchors.ChoiceScreen
-    thread(HcoReviveFriend, screen, screen.Components.HcoRevive)
+local createChoiceComponent, setChoiceInteract = CreateScreenComponent, SetInteractProperty
+local choicePositions = setmetatable({}, { __mode = "k" })
+local panelById = setmetatable({}, { __mode = "v" })
+function CreateScreenComponent(args)
+    local component = createChoiceComponent(args)
+    if args.Name == "ButtonGhostAdminItem" or args.Name:match("^BoonSlot%d$") then
+        choicePositions[component] = { X = args.X, Y = args.Y,
+            FreeFormSelectOffsetX = args.Name == "ButtonGhostAdminItem" and -400 or 0 }
+        panelById[component.Id] = component
+    end
+    return component
+end
+function SetInteractProperty(args)
+    local component = panelById[args.DestinationId]
+    if component then choicePositions[component][args.Property] = args.Value end
+    return setChoiceInteract(args)
+end
+function PressReviveWithPad()
+    local parts = ScreenAnchors.ChoiceScreen.Components
+    local first, revive = parts.PurchaseButton1, parts.HcoRevive
+    local row, button = choicePositions[first], choicePositions[revive]
+    if not button or button.Y <= row.Y or not button.FreeFormSelectable
+        or math.abs(button.X + button.FreeFormSelectOffsetX - row.X) > 1
+        or button.FreeFormSelectInputMultiplierX == 0 then return false end
+    Hover(revive.Id)
+    return PressFocusedButton()
 end
 function RerollBoons()
     DestroyBoonLootButtons(loot)

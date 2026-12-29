@@ -30,6 +30,9 @@ Estado al 2026-12-26, versión 0.7.0: se juega online por Steam, de 2 a 4 person
 - Quien se queda atrás alcanza al otro con su próxima puerta.
 - Tienda: si unos eligen una tienda (`SHOPS`) y otros no, cada grupo va a lo suyo, a la misma altura de la fuga. Ahí no se ven ni comparten enemigos, y se juntan en la puerta siguiente. La tienda antes del jefe es de todos.
 - Código: `scripts/SameRoom.lua`.
+- Al volver a abrir Steam se intenta recuperar la última sala del invitado durante seis horas. Se guarda solo su identificador de Steam y una fecha; salir desde el menú lo borra. No se copia ningún archivo de partida. Los paquetes de una conexión ya reemplazada no se aplican a la nueva.
+- Al cargar un checkpoint anterior, el invitado puede alcanzar la sala activa del anfitrión sin esperar una puerta. La vida y el estado de los enemigos se reciben del dueño por el mecanismo de copias habitual; los desbloqueos y las recompensas siguen siendo locales. Una sala de historia o de obra no desbloqueada no se fuerza.
+- `SyncPact` está apagado por defecto. Cuando se habilita solo se superponen consultas de combate al Pacto de un anfitrión vivo, presente y en fuga. No se modifica `GameState` ni la caché local del Pacto.
 
 ## Menús, color y trueque (hecho)
 
@@ -66,7 +69,7 @@ Estado al 2026-12-26, versión 0.7.0: se juega online por Steam, de 2 a 4 person
 - Si el dueño se va, el otro pasa a ser dueño y la pelea sigue.
 - Los jefes esperan a los dos y pasan de etapa juntos.
 - Dificultad según cuántos pelean (al principio de `scripts/SharedEnemies.lua`): vida ×1,75, ×2,5 y ×3,25; jefes ×1,9, ×2,8 y ×3,7; daño ×1,1, ×1,2 y ×1,3, con 2, 3 y 4.
-- Queda en cada PC: efectos de estado, enemigos del cofre opcional, trampas y Pacto de Castigo.
+- Los estados de enemigos compartidos se sincronizan; los encuentros locales, el progreso y los desbloqueos no se copian. El Pacto es local salvo que se habilite la superposición temporal.
 
 ## Menú, versión y segundo plano (hecho)
 

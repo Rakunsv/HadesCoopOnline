@@ -227,6 +227,9 @@ struct Menus {
         if (!check(ToShop("A_Shop01") && a.Get("CharonText()").find("Trade with Amigo") != std::string::npos, "Caronte ofrece el trueque: " + a.Get("CharonText()")))
             return;
         check(a.Is("Shown('Talk to Charon to trade')"), "y se avisa arriba: " + a.Get("AllTexts()"));
+        a.Do("Language = 'ko'");
+        check(Until(2, [&] { return a.Get("CharonText()").find("Amigo 님과 거래") != std::string::npos; }), "Caronte ofrece el trueque en coreano");
+        a.Do("Language = 'en'");
         a.Do("TalkToCharon()");
         check(Open(a, "Trade") && a.Is("Shown('Choose what you give or get')"), "la ventana del trueque sale en ingles");
         clean(a, "toda la ventana");
@@ -247,6 +250,14 @@ struct Menus {
         // Cambiar el idioma con el juego abierto
         a.Do("Language = 'es' Keys[0x75] = true");
         check(Open(a, "Menu") && a.Is("Shown('Menú online')"), "al pasar el juego a castellano, el mod tambien");
+        a.Do("PressControl('Cancel')");
+        Until(2, [&] { return a.Get("WindowName()") == "nada"; });
+        a.Do("Language = 'ko' Keys[0x75] = true");
+        check(Open(a, "Menu") && a.Is("Shown('온라인 메뉴')") && a.Is("Shown('밝기')") &&
+            a.Is("Shown('호스트의 형벌 규약')") && a.Is("Shown('대기실 나가기')"), "el menu online sale en coreano");
+        check(a.Is("Mod('Texts')('Esperando a %s', 'Amigo') == 'Amigo 님을 기다리는 중'"), "la traduccion coreana conserva los argumentos");
+        a.Do("PressControl('Cancel')");
+        Until(2, [&] { return a.Get("WindowName()") == "nada"; });
     }
 
     // --- Las bendiciones del amigo
@@ -375,8 +386,18 @@ struct Menus {
         Wait(0.5);
         check(b.Is("#FriendShots == 0"), "un arma comun no se manda dos veces: " + shots());
 
+        a.Do("WithMissingHealthUi()");
+        check(a.Is("HealthUiSafe"), "una barra pendiente no rompe el juego mientras la interfaz de combate se descarga");
+        check(Until(2, [&] { return a.Get("FriendLook()").find("BowWeapon") == 0 && b.Get("FriendLook()").find("SwordWeapon") == 0; }),
+              "cada lado conserva el arma distinta del amigo");
+
         // Lo que deja el dash, y como cambia el arma
+        b.Do("GiveBoon('AthenaRushTrait', 'Common', 1)");
         a.Do("GiveBoon('AresRushTrait', 'Common', 1) GiveBoon('ZeusWeaponTrait', 'Rare', 1)");
+        check(Until(3, [&] {
+            return a.Get("DashOf('amigo', 'Projectile')") == "AthenaRushProjectile" &&
+                   b.Get("DashOf('amigo', 'Projectile')") == "AresRushProjectile";
+        }), "cada PC dibuja el efecto del otro, no el efecto propio");
         Until(3, [&] { return b.Is("#Mod('Boons').Of(2) >= 3"); });
         Wait(0.3);
         const std::string left = b.Get("GetWeaponDataValue({ Id = 39999, WeaponName = 'RushWeapon', Property = 'Projectile' })");
@@ -398,6 +419,31 @@ struct Menus {
         a.Do("CurrentRun.Hero.SuperActive = false");
         check(Until(1.5, [&] { return b.Is("Ended"); }), "y se termina");
 
+        const auto forward = a.Get("DynamicWeaponNumbers(false)"), reverse = b.Get("DynamicWeaponNumbers(true)");
+        check(!forward.empty() && forward == reverse && std::atoi(forward.c_str()) > 0,
+              "los numeros de armas dinamicas no dependen de pairs: " + forward + " / " + reverse);
+
+        // Armas adicionales (Artemis Support Fire, bombas de Lucifer, catalogo dinamico)
+        check(std::atoi(a.Get("#Mod('FriendEffects').DynamicWeapons()").c_str()) > 100, "catalogo dinamico de armas cargado: " + a.Get("#Mod('FriendEffects').DynamicWeapons()"));
+        fire("ArtemisLegendary", 1100, 420);
+        check(Until(2, [&] { return shots() == "ArtemisLegendary@1100,420"; }), "Artemis Support Fire sincronizado sin dano: " + shots());
+        fire("GunBombWeapon", 800, 520);
+        check(Until(2, [&] { return shots() == "GunBombWeapon@800,520"; }), "bomba de Lucifer sincronizada sin dano: " + shots());
+
+        b.Do("ImpactAnimations, FriendShots = {}, {}");
+        a.Do("SimulateProjectileDeath('DionysusLobProjectile', 'RangedWeapon', 1300, 640, 2) "
+             "SimulateProjectileDeath('DionysusLobProjectile', 'RangedWeapon', 1300, 640, 0)");
+        Wait(0.5);
+        check(b.Is("#ImpactAnimations == 0 and #FriendShots == 0"), "sin reenviar impactos de un amigo o proyectil sin dueno");
+        a.Do("SimulateProjectileDeath('DionysusLobProjectile', 'RangedWeapon', 1300, 640)");
+        check(Until(2, [&] { return b.Is("ImpactAnimations[1] == 'DionysusCloudB@1300,640' and #FriendShots == 0"); }),
+              "la niebla aparece en el impacto real sin volver a disparar el proyectil");
+        a.Do("SimulateProjectileDeath('DemeterRushProjectile', 'RushWeapon', 1100, 420) "
+             "SimulateProjectileDeath('GuanYuFireworksSpawner', 'SpearWeaponThrow', 1000, 540)");
+        check(Until(2, [&] {
+            return b.Is("ImpactAnimations[2] == 'DemeterSpinIn@1100,420' and ImpactAnimations[3] == 'GuanYuFirecrackers@1000,540' and #FriendShots == 0");
+        }), "los impactos de Demeter y Guan Yu son visuales y mantienen sus coordenadas");
+
         // Apagado
         b.Do("Keys[0x75] = true");
         Open(b, "Menu");
@@ -415,6 +461,8 @@ struct Menus {
 
     // --- La fuente de Caronte, el pozo que compra bendiciones y el cofre: los mismos en los dos, y en el mismo lugar
     void Extras() {
+        check(a.Get("LocalExtraUnlocks(true)") == "true,true,true" && b.Get("LocalExtraUnlocks(false)") == "false,false,false",
+              "el invitado no hereda el pozo, el cofre ni la pesca que se permiten en la partida del otro");
         a.Do("WithExtras = true"), b.Do("WithExtras = true");
         int crossed = 0, equal = 0, wells = 0, others = 0;
         std::string different;

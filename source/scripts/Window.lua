@@ -89,17 +89,22 @@ end
 function Window.Text(window, key, text, args)
     local piece = window.Components[key]
     local color = args.Color or Colors.Text
+    local font = GetLanguage and GetLanguage({}) == "ko" and "Default" or args.Font or "AlegreyaSansSCBold"
     text = text or " "
+    if piece and piece.Font ~= font then
+        Destroy({ Id = piece.Id })
+        piece = nil
+    end
     if not piece then
         piece = Add(window, key, { Name = "BlankObstacle", X = args.X, Y = args.Y })
         CreateTextBox({
-            Id = piece.Id, Text = text, FontSize = args.Size or 22, Font = args.Font or "AlegreyaSansSCBold", Color = color,
+            Id = piece.Id, Text = text, FontSize = args.Size or 22, Font = font, Color = color,
             Justification = args.Align or "Left", LuaKey = args.Data and "TooltipData", LuaValue = args.Data, ShadowColor = { 0, 0, 0, 255 }, ShadowOffset = { 0, 2 }, ShadowBlur = 0,
         })
     elseif piece.Text ~= text or piece.Look ~= Key(color) then
         ModifyTextBox({ Id = piece.Id, Text = text, ColorTarget = color, ColorDuration = 0 })
     end
-    piece.Text, piece.Look = text, Key(color)
+    piece.Text, piece.Look, piece.Font = text, Key(color), font
     return piece
 end
 
@@ -239,7 +244,9 @@ end
 -- El tamano de letra con que entra en ese ancho: los nombres de Steam pueden ser largos.
 local function Fit(text, size, width)
     local _, length = string.gsub(text, "[^\128-\191]", "")
-    return math.min(size, width / (0.6 * math.max(1, length)))
+    -- Los caracteres hangul ocupan un em entero, no el ancho medio de una letra latina.
+    local _, wide = string.gsub(text, "[\225-\239][\128-\191][\128-\191]", "")
+    return math.min(size, width / math.max(1, 0.6 * length + 0.4 * wide))
 end
 
 -- Un boton de piedra con su texto: se enciende en dorado al elegirlo.

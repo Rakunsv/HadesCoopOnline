@@ -19,6 +19,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <ctime>
 #include <deque>
 #include <iterator>
 #include <limits>
@@ -100,6 +101,7 @@ struct Friend {
         boons.Reset();
         trade.Reset();
         hasSample = false;
+        stopFrames = 0;
         revives = 0;
     }
 };
@@ -186,7 +188,7 @@ template <typename T> bool Whole(lua_State *L, int index, T &out, double max = s
 
 bool Real(lua_State *L, int index, float &out) {
     double v;
-    if (!Number(L, index, v))
+    if (!Number(L, index, v) || std::abs(v) > std::numeric_limits<float>::max())
         return false;
     out = static_cast<float>(v);
     return true;
@@ -255,7 +257,7 @@ int HcoAction(lua_State *L) {
     hco::HeroAction a;
     a.timeMs = static_cast<uint32_t>(NowMs());
     a.kind = kind >= 0 && kind <= 255 ? static_cast<uint8_t>(kind) : 0;
-    a.weapon = weapon >= 0 && weapon <= 255 ? static_cast<uint8_t>(weapon) : 0;
+    a.weapon = weapon >= 0 && weapon <= hco::kMaxWeapon ? static_cast<uint16_t>(weapon) : 0;
     a.angle = static_cast<float>(angle);
     a.x = static_cast<float>(x);
     a.y = static_cast<float>(y);
@@ -316,6 +318,14 @@ int HcoReceive(lua_State *) {
     const double now = NowMs();
     const auto handler = [now](int peer, const uint8_t *data, size_t size) {
         Friend &from = g_friends[peer];
+        if (g_useSteam) {
+            const auto epoch = g_steam.EpochDuringReceive(peer);
+            if (epoch != from.epoch) {
+                from.Forget();
+                from.epoch = epoch;
+                g_actions.clear();
+            }
+        }
         hco::HeroState s;
         hco::FoeSnapshot foes;
         hco::HitList hits;
@@ -342,6 +352,7 @@ int HcoReceive(lua_State *) {
             if (const uint32_t epoch = g_steam.PeerEpoch(i); epoch != g_friends[i].epoch) {
                 g_friends[i].epoch = epoch;
                 g_friends[i].Forget();
+                g_actions.clear();
             }
         g_steam.Receive(now, handler);
     } else {
@@ -443,6 +454,26 @@ int HcoPeerVitals(lua_State *L) {
     return 7;
 }
 
+// HcoPact(pact): niveles empaquetados del Pacto de Castigo para sincronizar dificultad y EM1-4.
+int HcoPact(lua_State *L) {
+    uint32_t pact = 0;
+    if (!Whole(L, 1, pact) || (pact & ~hco::Session::kAllPact) != 0)
+        return ReturnFalse(L);
+    g_session.pact = pact;
+    g_engine.pushboolean(L, 1);
+    return 1;
+}
+
+// HcoPeerPact(jugador) -> pact   |   false
+int HcoPeerPact(lua_State *L) {
+    const Friend *f = FriendAt(L, 1);
+    const hco::HeroState *s = f ? f->remote.Latest() : nullptr;
+    if (!s)
+        return ReturnFalse(L);
+    g_engine.pushnumber(L, s->session.pact);
+    return 1;
+}
+
 // ----- Enemigos que manejo yo. En orden: Begin, Encounter y Type las veces que haga falta, Foe por
 // cada enemigo vivo (de menor a mayor numero) y HcoFoeAck por cada amigo, y Send a cada amigo.
 
@@ -503,6 +534,20 @@ int HcoFoe(lua_State *L) {
     return 1;
 }
 
+// HcoFoeStatus(mascara, acumulaciones, aturdidoMs): estados activos del ultimo HcoFoe
+int HcoFoeStatus(lua_State *L) {
+    uint16_t mask, stacks, stunMs;
+    const bool ok = !g_foesOutList.empty() && Whole(L, 1, mask, hco::kAllStatusMask) && Whole(L, 2, stacks) &&
+                    Whole(L, 3, stunMs, hco::kMaxStunMs);
+    if (ok) {
+        g_foesOutList.back().statusMask = mask;
+        g_foesOutList.back().statusStacks = stacks;
+        g_foesOutList.back().stunMs = stunMs;
+    }
+    g_engine.pushboolean(L, ok);
+    return 1;
+}
+
 // HcoFoeAck(jugador, total): del dano que dice haberle hecho, cuanto ya le desconte al ultimo HcoFoe
 int HcoFoeAck(lua_State *L) {
     const Friend *f = FriendAt(L, 1);
@@ -558,6 +603,22 @@ int HcoHitNext(lua_State *L) {
     g_engine.pushnumber(L, k->hit.y);
     g_engine.pushnumber(L, NowMs() - k->at);
     return 6;
+}
+
+// HcoHitStatusOf(jugador, lugar, altura, numero) -> mascara, acumulaciones, aturdidoMs, secuencia   |   false
+int HcoHitStatusOf(lua_State *L) {
+    Friend *f = FriendAt(L, 1);
+    uint16_t depth, id;
+    if (!f || !Whole(L, 3, depth) || !Whole(L, 4, id))
+        return ReturnFalse(L);
+    const auto *k = f->hits.Find(HashOrZero(g_engine.tolstring(L, 2, nullptr)), depth, id);
+    if (!k)
+        return ReturnFalse(L);
+    g_engine.pushnumber(L, k->hit.statusMask);
+    g_engine.pushnumber(L, k->hit.statusStacks);
+    g_engine.pushnumber(L, k->hit.stunMs);
+    g_engine.pushnumber(L, k->hit.statusSeq);
+    return 4;
 }
 
 // ----- Enemigos que maneja un amigo.
@@ -665,6 +726,18 @@ int HcoFoeDoing(lua_State *L) {
     return 5;
 }
 
+// HcoFoeStatusOf(numero) -> mascara, acumulaciones, aturdidoMs   |   false
+int HcoFoeStatusOf(lua_State *L) {
+    uint16_t id;
+    const auto *k = Whole(L, 1, id) && id > 0 ? Foes().Next(static_cast<uint16_t>(id - 1)) : nullptr;
+    if (!k || k->foe.id != id)
+        return ReturnFalse(L);
+    g_engine.pushnumber(L, k->foe.statusMask);
+    g_engine.pushnumber(L, k->foe.statusStacks);
+    g_engine.pushnumber(L, k->foe.stunMs);
+    return 3;
+}
+
 // HcoFoeAt(numero) -> x, y, angulo, velocidadX, velocidadY   |   false. Donde tiene que verse ahora.
 int HcoFoeAt(lua_State *L) {
     uint16_t id;
@@ -709,6 +782,21 @@ int HcoHit(lua_State *L) {
         return ReturnFalse(L);
     g_hitsOut.push_back(h);
     g_engine.pushboolean(L, 1);
+    return 1;
+}
+
+// HcoHitStatus(mascara, acumulaciones, aturdidoMs, secuencia): estados del ultimo HcoHit
+int HcoHitStatus(lua_State *L) {
+    uint16_t mask, stacks, stunMs, seq;
+    const bool ok = !g_hitsOut.empty() && Whole(L, 1, mask, hco::kAllStatusMask) && Whole(L, 2, stacks) &&
+                    Whole(L, 3, stunMs, hco::kMaxStunMs) && Whole(L, 4, seq);
+    if (ok) {
+        g_hitsOut.back().statusMask = mask;
+        g_hitsOut.back().statusStacks = stacks;
+        g_hitsOut.back().stunMs = stunMs;
+        g_hitsOut.back().statusSeq = seq;
+    }
+    g_engine.pushboolean(L, ok);
     return 1;
 }
 
@@ -866,20 +954,25 @@ int HcoHash(lua_State *L) {
 // HcoNextAction(jugador, idUnidad) -> tipo, arma, angulo, x, y   |   false. Llamar despues de HcoSample.
 int HcoNextAction(lua_State *L) {
     Friend *f = FriendAt(L, 1);
-    double id;
+    int id;
     hco::HeroAction a;
-    if (!f || !Number(L, 2, id) || !f->hasSample || !f->remote.PopAction(NowMs(), a))
+    if (!f || !Whole(L, 2, id) || id != hco::ExtraPlayers::IdOf(IndexOf(f) + 2) || !f->hasSample || !f->remote.PopAction(NowMs(), a))
         return ReturnFalse(L);
     // Si venia caminando, se detiene antes de la animacion del ataque.
-    if (void *unit = f->stopFrames > 0 ? g_engine.UnitManager_Get(static_cast<int>(id)) : nullptr)
-        g_engine.PlayerUnit_StopMoving(unit);
-    f->stopFrames = 0;
+    if (a.kind <= static_cast<uint8_t>(hco::ActionKind::Dash)) {
+        if (void *unit = f->stopFrames > 0 ? g_engine.UnitManager_Get(id) : nullptr)
+            g_engine.PlayerUnit_StopMoving(unit);
+        f->stopFrames = 0;
+    }
+    const double nowMs = NowMs();
+    const double ageSec = f->remote.ActionAgeMs(nowMs, a) / 1000.0;
     g_engine.pushnumber(L, a.kind);
     g_engine.pushnumber(L, a.weapon);
     g_engine.pushnumber(L, a.angle);
     g_engine.pushnumber(L, a.x);
     g_engine.pushnumber(L, a.y);
-    return 5;
+    g_engine.pushnumber(L, ageSec);
+    return 6;
 }
 
 // HcoMakePlayer(3 o 4) -> numero de unidad   |   false. El del jugador 2 lo crea TN_CoopMod.
@@ -900,8 +993,8 @@ int HcoRemovePlayer(lua_State *L) {
 
 // HcoHasUnit(idUnidad): el personaje de un amigo no existe en todas las salas
 int HcoHasUnit(lua_State *L) {
-    double id;
-    g_engine.pushboolean(L, Number(L, 1, id) && g_engine.UnitManager_Get(static_cast<int>(id)) != nullptr);
+    int id;
+    g_engine.pushboolean(L, Whole(L, 1, id) && id > 0 && g_engine.UnitManager_Get(id) != nullptr);
     return 1;
 }
 
@@ -909,10 +1002,11 @@ int HcoHasUnit(lua_State *L) {
 //   -> 0 quieto, 1 caminando, 2 hay que teletransportar, 3 dash: copiar la posicion
 int HcoWalk(lua_State *L) {
     Friend *f = FriendAt(L, 1);
-    double id, x, y, dt;
-    if (!f || !Number(L, 2, id) || !Number(L, 3, x) || !Number(L, 4, y) || !Number(L, 5, dt))
+    int id;
+    double x, y, dt;
+    if (!f || !Whole(L, 2, id) || id != hco::ExtraPlayers::IdOf(IndexOf(f) + 2) || !Number(L, 3, x) || !Number(L, 4, y) || !Number(L, 5, dt) || dt < 0 || dt > 0.5 || std::abs(x) > 32000 || std::abs(y) > 32000)
         return ReturnFalse(L);
-    void *unit = g_engine.UnitManager_Get(static_cast<int>(id));
+    void *unit = g_engine.UnitManager_Get(id);
     if (!unit)
         return ReturnFalse(L);
     hco::Command c; // sin datos del amigo: quieto
@@ -1265,13 +1359,49 @@ void *SteamLookup(const char *name) {
     return dll ? reinterpret_cast<void *>(GetProcAddress(dll, name)) : nullptr;
 }
 
+// Solo la ultima sala propia, no se guarda nada del jugador ni de su partida.
+uint64_t g_writtenLobby = 0;
+std::time_t g_lobbyWrittenAt = 0;
+void RememberLobby() {
+    const uint64_t lobby = g_steam.Lobby();
+    const auto now = std::time(nullptr);
+    if (!lobby || g_folder.empty() || now < 0 || (lobby == g_writtenLobby && now >= g_lobbyWrittenAt && now - g_lobbyWrittenAt < 300))
+        return;
+    const auto path = g_folder + L"hco-reconnect.txt";
+    const auto pending = path + L".part";
+    if (FILE *file = _wfopen(pending.c_str(), L"wb")) {
+        const bool ok = std::fprintf(file, "%llu %llu", static_cast<unsigned long long>(lobby),
+            static_cast<unsigned long long>(now)) > 0;
+        const bool closed = std::fclose(file) == 0;
+        if (ok && closed && MoveFileExW(pending.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            g_writtenLobby = lobby;
+            g_lobbyWrittenAt = now;
+        }
+    }
+}
+
+uint64_t LastLobby() {
+    if (g_folder.empty())
+        return 0;
+    unsigned long long lobby = 0, at = 0;
+    if (FILE *file = _wfopen((g_folder + L"hco-reconnect.txt").c_str(), L"rb")) {
+        const int count = std::fscanf(file, "%20llu %20llu", &lobby, &at);
+        std::fclose(file);
+        const auto now = static_cast<unsigned long long>(std::time(nullptr));
+        if (count != 2 || at > now || now - at > 6 * 60 * 60)
+            return 0;
+    }
+    return lobby;
+}
+
 bool EnsureSteam() {
     static bool checkedCommandLine = false;
     if (!GetModuleHandleW(L"steam_api64.dll") || !g_steam.Init(SteamLookup, Log))
         return false;
     if (!checkedCommandLine) {
         checkedCommandLine = true;
-        if (const uint64_t lobby = hco::SteamNet::LobbyFromCommandLine(GetCommandLineA()))
+        const uint64_t invite = hco::SteamNet::LobbyFromCommandLine(GetCommandLineA());
+        if (const uint64_t lobby = invite ? invite : LastLobby())
             g_steam.Join(lobby, NowMs());
     }
     return true;
@@ -1297,6 +1427,14 @@ int HcoHost(lua_State *L) {
 
 int HcoLeave(lua_State *) {
     g_steam.Leave();
+    g_writtenLobby = 0;
+    if (!g_folder.empty())
+        DeleteFileW((g_folder + L"hco-reconnect.txt").c_str());
+    g_actions.clear();
+    {
+        std::lock_guard<std::mutex> lock(g_lastStateMutex);
+        g_hasLastState = false;
+    }
     return 0;
 }
 
@@ -1307,6 +1445,8 @@ int HcoStatus(lua_State *L) {
         return ReturnFalse(L);
     g_steam.Pump(NowMs());
     const hco::NetStatus s = g_steam.Status();
+    if (!s.host && (s.state == hco::NetState::Connected || s.state == hco::NetState::Linking))
+        RememberLobby();
     g_engine.pushnumber(L, static_cast<int>(s.state));
     g_engine.pushboolean(L, s.host);
     g_engine.pushstring(L, s.message.c_str());
@@ -1422,10 +1562,13 @@ HCO_EXPORT void __cdecl HadesModLuaCreated(lua_State *L) {
     HCO_REGISTER(HcoVitals);
     HCO_REGISTER(HcoRevives);
     HCO_REGISTER(HcoPeerVitals);
+    HCO_REGISTER(HcoPact);
+    HCO_REGISTER(HcoPeerPact);
     HCO_REGISTER(HcoFoesBegin);
     HCO_REGISTER(HcoFoesEncounter);
     HCO_REGISTER(HcoFoesType);
     HCO_REGISTER(HcoFoe);
+    HCO_REGISTER(HcoFoeStatus);
     HCO_REGISTER(HcoFoeAck);
     HCO_REGISTER(HcoFoesSend);
     HCO_REGISTER(HcoFoesInfo);
@@ -1435,12 +1578,15 @@ HCO_EXPORT void __cdecl HadesModLuaCreated(lua_State *L) {
     HCO_REGISTER(HcoFoeAlive);
     HCO_REGISTER(HcoFoeNext);
     HCO_REGISTER(HcoFoeDoing);
+    HCO_REGISTER(HcoFoeStatusOf);
     HCO_REGISTER(HcoFoeAt);
     HCO_REGISTER(HcoFoeWalk);
     HCO_REGISTER(HcoFoesReset);
     HCO_REGISTER(HcoHit);
+    HCO_REGISTER(HcoHitStatus);
     HCO_REGISTER(HcoHitsSend);
     HCO_REGISTER(HcoHitNext);
+    HCO_REGISTER(HcoHitStatusOf);
     HCO_REGISTER(HcoBoonsBegin);
     HCO_REGISTER(HcoBoon);
     HCO_REGISTER(HcoBoonsSend);

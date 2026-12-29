@@ -132,7 +132,7 @@ namespace Hco
     {
         public const string Mod = @"Content\Mods\HcoOnline\", Program = Mod + "HadesCoopOnline.exe";
         const string ManifestName = "hco-instalado.json", Work = "hco-temporal";
-        static readonly string[] Written = { Mod + "hco.log", Mod + "hco-config.txt" }; // los crea el mod al jugar
+        static readonly string[] Written = { Mod + "hco.log", Mod + "hco-config.txt", Mod + "hco-reconnect.txt", Mod + "hco-reconnect.txt.part" }; // los crea el mod al jugar
 
         class Entry { public string Path, Hash; public bool Old; }
         class Manifest { public bool CreatedMods; public readonly List<Entry> Files = new List<Entry>(); }
