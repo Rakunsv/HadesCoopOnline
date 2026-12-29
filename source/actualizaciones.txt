@@ -1,0 +1,2 @@
+# Donde se publican las versiones nuevas, como usuario/repositorio de GitHub. Vacio: solo mira en Descargas.
+Rakunsv/HadesCoopOnline
